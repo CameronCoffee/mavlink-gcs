@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.20)
+project(mavlink_gcs LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+include(FetchContent)
+
+# MAVLink: header-only C library generated from the official message definitions.
+FetchContent_Declare(mavlink
+  GIT_REPOSITORY https://github.com/mavlink/c_library_v2.git
+  GIT_TAG        master
+  GIT_SHALLOW    TRUE)
+FetchContent_Declare(googletest
+  GIT_REPOSITORY https://github.com/google/googletest.git
+  GIT_TAG        v1.15.2
+  GIT_SHALLOW    TRUE)
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(mavlink googletest)
+
+add_library(mavlink_headers INTERFACE)
+# SYSTEM: don't apply our warning flags to the generated headers
+target_include_directories(mavlink_headers SYSTEM INTERFACE ${mavlink_SOURCE_DIR})
+
+add_library(gcs_core
+  src/commands.cpp
+  src/mavlink_link.cpp
+  src/mission.cpp
+  src/telemetry.cpp
+  src/tcp_transport.cpp)
+target_include_directories(gcs_core PUBLIC include)
+target_link_libraries(gcs_core PUBLIC mavlink_headers)
+target_compile_options(gcs_core PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(gcs src/main.cpp)
+target_link_libraries(gcs PRIVATE gcs_core)
+target_compile_options(gcs PRIVATE -Wall -Wextra -Wpedantic)
+
+# End-to-end flight test against a live vehicle (run by CI against ArduPilot SITL).
+add_executable(flight_test tools/flight_test.cpp)
+target_link_libraries(flight_test PRIVATE gcs_core)
+target_compile_options(flight_test PRIVATE -Wall -Wextra -Wpedantic)
+
+enable_testing()
+add_executable(gcs_tests
+  tests/test_commands.cpp
+  tests/test_mavlink_link.cpp
+  tests/test_mission.cpp
+  tests/test_telemetry.cpp)
+target_link_libraries(gcs_tests PRIVATE gcs_core GTest::gmock GTest::gtest_main)
+target_compile_options(gcs_tests PRIVATE -Wall -Wextra)
+
+include(GoogleTest)
+gtest_discover_tests(gcs_tests NO_PRETTY_VALUES)   # each TEST becomes its own ctest entry

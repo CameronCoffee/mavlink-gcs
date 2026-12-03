@@ -1,0 +1,26 @@
+services:
+  sitl:
+    build: ./sim
+    image: mavlink-gcs/ardupilot-sitl:copter-4.5
+    container_name: sitl
+    ports:
+      - "5760:5760"   # primary MAVLink link (QGroundControl / ground station)
+      - "5762:5762"   # secondary link (scripts / tests)
+      - "5763:5763"
+    restart: unless-stopped
+
+  # C++ build/run environment. Not started by "up"; use "docker compose run --rm dev ...".
+  dev:
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+    image: mavlink-gcs/dev
+    profiles: ["dev"]
+    init: true                  # forwards Ctrl-C to the ground station
+    volumes:
+      - ./:/src
+      - build:/build            # build output stays in a Docker volume (fast, not synced)
+    working_dir: /src
+
+volumes:
+  build:
