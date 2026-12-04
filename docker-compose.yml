@@ -20,8 +20,8 @@ services:
     init: true                  # forwards Ctrl-C to the ground station
     volumes:
       - ./:/src
-      - build:/build            # build output stays in a Docker volume (fast, not synced)
+      - build_output:/build     # build output stays in a Docker volume (fast, not synced)
     working_dir: /src
 
 volumes:
-  build:
+  build_output:
