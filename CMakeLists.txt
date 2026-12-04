@@ -11,10 +11,11 @@ endif()
 include(FetchContent)
 
 # MAVLink: header-only C library generated from the official message definitions.
+# Pinned to a full commit hash (2026-12-01): git verifies the content against it, so every
+# build uses exactly these headers. To update: replace the hash with a newer commit.
 FetchContent_Declare(mavlink
   GIT_REPOSITORY https://github.com/mavlink/c_library_v2.git
-  GIT_TAG        master
-  GIT_SHALLOW    TRUE)
+  GIT_TAG        1a82fdbcbb05c6b6004056fec99c99d700e079b6)
 FetchContent_Declare(googletest
   GIT_REPOSITORY https://github.com/google/googletest.git
   GIT_TAG        v1.15.2
