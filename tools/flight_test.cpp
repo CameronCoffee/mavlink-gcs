@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             log("TCP connected to " + host + ":" + std::to_string(port));
+            link.reset_parser();  // drop any half message from a previous connection
         }
         if (now >= next_heartbeat) {
             link.send_heartbeat();

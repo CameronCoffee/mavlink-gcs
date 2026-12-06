@@ -326,6 +326,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             log("TCP connected");
+            link.reset_parser();  // drop any half message from a previous connection
             streams_requested = false;
             connected_at = Clock::now();
             warned_silent = false;

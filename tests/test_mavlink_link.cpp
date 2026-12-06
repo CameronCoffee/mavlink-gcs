@@ -96,6 +96,56 @@ TEST(MavlinkLink, CorruptedMessageIsDroppedAndCounted) {
     EXPECT_GE(link.parse_errors(), 1U);
 }
 
+TEST(MavlinkLink, LinksOnTheSameChannelDoNotShareParserState) {
+    // With the library's static per-channel parser, interleaving two links' halves would
+    // join them into garbage. Each link now owns its parser state.
+    MockTransport a;
+    MockTransport b;
+    gcs::MavlinkLink link_a(a, 255, MAV_COMP_ID_MISSIONPLANNER, MAVLINK_COMM_0);
+    gcs::MavlinkLink link_b(b, 255, MAV_COMP_ID_MISSIONPLANNER, MAVLINK_COMM_0);
+
+    const auto bytes = vehicle_heartbeat_bytes();
+    const auto half = static_cast<std::ptrdiff_t>(bytes.size() / 2);
+    EXPECT_CALL(a, read(_, _))
+        .WillOnce(ReturnBytes({bytes.begin(), bytes.begin() + half}))
+        .WillOnce(ReturnBytes({bytes.begin() + half, bytes.end()}));
+    EXPECT_CALL(b, read(_, _))
+        .WillOnce(ReturnBytes({bytes.begin(), bytes.begin() + half}))
+        .WillOnce(ReturnBytes({bytes.begin() + half, bytes.end()}));
+
+    int from_a = 0;
+    int from_b = 0;
+    link_a.poll(0, [&](const mavlink_message_t&) { ++from_a; });
+    link_b.poll(0, [&](const mavlink_message_t&) { ++from_b; });
+    link_a.poll(0, [&](const mavlink_message_t&) { ++from_a; });
+    link_b.poll(0, [&](const mavlink_message_t&) { ++from_b; });
+
+    EXPECT_EQ(from_a, 1);
+    EXPECT_EQ(from_b, 1);
+    EXPECT_EQ(link_a.parse_errors(), 0U);
+    EXPECT_EQ(link_b.parse_errors(), 0U);
+}
+
+TEST(MavlinkLink, ResetParserDiscardsAHalfReceivedMessage) {
+    // A connection drops mid-message; the new connection's first message must not be
+    // treated as the rest of the old one.
+    MockTransport transport;
+    gcs::MavlinkLink link(transport, 255, MAV_COMP_ID_MISSIONPLANNER, MAVLINK_COMM_0);
+
+    const auto bytes = vehicle_heartbeat_bytes();
+    EXPECT_CALL(transport, read(_, _))
+        .WillOnce(ReturnBytes({bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(bytes.size() / 2)}))
+        .WillOnce(ReturnBytes(bytes));
+
+    int messages = 0;
+    link.poll(0, [&](const mavlink_message_t&) { ++messages; });
+    link.reset_parser();
+    link.poll(0, [&](const mavlink_message_t&) { ++messages; });
+
+    EXPECT_EQ(messages, 1);
+    EXPECT_EQ(link.parse_errors(), 0U);
+}
+
 TEST(MavlinkLink, PollReportsAFailedTransport) {
     MockTransport transport;
     gcs::MavlinkLink link(transport);

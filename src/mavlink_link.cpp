@@ -14,18 +14,23 @@ bool MavlinkLink::poll(int timeout_ms, const Handler& handler) {
     if (n < 0) {
         return false;
     }
-    mavlink_status_t* channel_status = mavlink_get_channel_status(channel_);
     for (std::ptrdiff_t i = 0; i < n; ++i) {
         mavlink_message_t msg{};
         mavlink_status_t status{};
-        // parse_error is an 8-bit counter in the channel status: count the change, allowing wrap.
-        const std::uint8_t before = channel_status->parse_error;
-        if (mavlink_parse_char(channel_, buffer[static_cast<std::size_t>(i)], &msg, &status) != 0) {
+        // parse_error is an 8-bit counter: count the change, allowing wrap.
+        const std::uint8_t before = rx_status_.parse_error;
+        if (mavlink_parse_char_buffer(&rx_message_, &rx_status_, buffer[static_cast<std::size_t>(i)],
+                                      &msg, &status) != 0) {
             handler(msg);
         }
-        parse_errors_ += static_cast<std::uint8_t>(channel_status->parse_error - before);
+        parse_errors_ += static_cast<std::uint8_t>(rx_status_.parse_error - before);
     }
     return true;
+}
+
+void MavlinkLink::reset_parser() {
+    rx_message_ = {};
+    rx_status_ = {};  // parse_errors_ keeps its running total
 }
 
 bool MavlinkLink::send_heartbeat() {
