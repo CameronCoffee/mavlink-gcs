@@ -26,7 +26,7 @@ verification. Developed and tested against the real ArduCopter autopilot running
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
-- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 54 GoogleTest /
+- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 89 GoogleTest /
   gMock tests check timing to the millisecond without sleeping
 - **CI:** every push builds, runs the unit tests, then starts ArduPilot SITL in Docker and flies a
   full mission headless, failing the build if any step doesn't happen
@@ -48,8 +48,10 @@ docker compose run --rm dev /build/flight_test sitl 5760   # the CI flight test
 ## Architecture
 
 ```
- main.cpp (console)            flight_test.cpp (CI)
-        │                             │
+ main.cpp (console: I/O + loop)            flight_test.cpp (CI)
+        │                                         │
+        ├── Console        typed commands: parse, validate, send    (clock + log injected)
+        │      └── plan::  steps still needed for takeoff / arm / mission  (pure) ◄── flight_test too
         ├── Telemetry       vehicle state, link health          (pure, time injected)
         ├── CommandClient   COMMAND_LONG / COMMAND_ACK          (pure, time injected)
         ├── MissionClient   mission upload / download           (pure, time injected)
@@ -60,7 +62,7 @@ docker compose run --rm dev /build/flight_test sitl 5760   # the CI flight test
 | Path | Contents |
 |------|----------|
 | `include/gcs/`, `src/` | the library: transport, link, telemetry, commands, missions |
-| `src/main.cpp` | interactive console ground station |
+| `src/main.cpp` | interactive console: I/O and the event loop (commands are in `src/console.cpp`) |
 | `tools/flight_test.cpp` | headless end-to-end test against a live vehicle |
 | `tests/` | GoogleTest / gMock unit tests |
 | `sim/` | ArduPilot SITL Dockerfile and a pymavlink smoke test |
@@ -148,7 +150,9 @@ What it does:
 | `src/tcp_transport.cpp` | TCP client: `poll` with timeout, `TCP_NODELAY`, `MSG_NOSIGNAL` |
 | `src/mavlink_link.cpp` | byte-by-byte parsing into CRC-checked messages, parse-error count, heartbeat and message-interval requests |
 | `src/telemetry.cpp` | applies messages to `VehicleState` (unit conversion, unknown-value handling), link timeout, ArduCopter mode names |
-| `src/main.cpp` | console app: connect/reconnect loop, scheduling, status output |
+| `src/console.cpp` | the typed commands: parsing, validation, the link check, mission upload → read-back → verify, status line |
+| `src/plans.cpp` | command sequences from the vehicle state: only the steps still needed (GUIDED, arm, ...) |
+| `src/main.cpp` | console app: connect/reconnect loop, heartbeat, telemetry requests, keyboard thread |
 
 ### Tests
 
@@ -265,7 +269,7 @@ registers each test with CTest individually.
 docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /build --output-on-failure"
 ```
 
-54 tests, all passing:
+89 tests, all passing:
 
 | Suite | Tests | Style |
 |-------|-------|-------|
@@ -277,6 +281,8 @@ docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /b
 | `CommandBuilders` | 2 | command parameters and mode names |
 | `MissionClientTest` | 12 | `TEST_F` fixture that plays the vehicle side of the mission protocol |
 | `MissionSquare`, `MissionCompare` | 3 | mission geometry and read-back comparison rules |
+| `Plans` | 9 | plain `TEST` on pure functions: which steps each vehicle state needs |
+| `ConsoleTest` | 26 | `TEST_F` wiring `Console` to the real `Telemetry` and clients with captured sends, a fake clock and captured output; the test plays the vehicle (link loss, a denied mode change cancelling a takeoff, a full upload → read-back → verify, a mismatch) |
 
 Conventions:
 

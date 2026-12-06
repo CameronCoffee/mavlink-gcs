@@ -1,0 +1,395 @@
+#include "gcs/console.hpp"
+#include "test_support.hpp"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <string>
+#include <vector>
+
+using ::testing::HasSubstr;
+using Clock = gcs::Console::Clock;
+using namespace std::chrono_literals;
+namespace mode = gcs::copter_mode;
+
+namespace {
+
+constexpr std::uint8_t kGcs = 255;
+constexpr std::uint8_t kGcsComp = MAV_COMP_ID_MISSIONPLANNER;
+constexpr std::uint8_t kVehicle = 1;
+constexpr std::uint8_t kAutopilot = MAV_COMP_ID_AUTOPILOT1;
+constexpr mavlink_channel_t kGcsChan = MAVLINK_COMM_0;
+constexpr mavlink_channel_t kVehicleChan = MAVLINK_COMM_1;
+
+// The console wired to the real Telemetry, CommandClient and MissionClient, with everything
+// they send captured. The test plays the vehicle by feeding messages to all three, as main's
+// loop does, and controls the clock.
+class ConsoleTest : public ::testing::Test {
+protected:
+    Clock::time_point now = Clock::now();
+    std::vector<mavlink_command_long_t> commands;  // COMMAND_LONGs sent
+    std::vector<mavlink_message_t> mission_msgs;   // mission protocol messages sent
+    std::vector<std::string> lines;                // console output
+
+    gcs::Telemetry telemetry;
+    gcs::CommandClient command_client{[this](const mavlink_command_long_t& c) {
+        commands.push_back(c);
+        return true;
+    }};
+    gcs::MissionClient mission_client{kGcs, kGcsComp, kGcsChan, [this](const mavlink_message_t& m) {
+                                          mission_msgs.push_back(m);
+                                          return true;
+                                      }};
+    gcs::Console console{telemetry, command_client, mission_client,
+                         [this](const std::string& line) { lines.push_back(line); },
+                         [this] { return now; }};
+
+    void run(const std::string& line) { console.execute(line); }
+
+    bool logged(const std::string& text) const {
+        return std::any_of(lines.begin(), lines.end(),
+                           [&](const std::string& l) { return l.find(text) != std::string::npos; });
+    }
+
+    static std::uint32_t mode_of(const mavlink_command_long_t& c) {
+        return static_cast<std::uint32_t>(c.param2);  // DO_SET_MODE: param2 = custom mode
+    }
+
+    std::uint32_t last_mission_msgid() const { return mission_msgs.back().msgid; }
+
+    // --- the vehicle's side ---
+
+    void receive(const mavlink_message_t& m) {
+        telemetry.handle(m, now);
+        command_client.handle(m, now);
+        mission_client.handle(m, now);
+    }
+
+    void vehicle_heartbeat(bool armed, std::uint32_t custom_mode) {
+        mavlink_heartbeat_t hb{};
+        hb.type = MAV_TYPE_QUADROTOR;
+        hb.autopilot = MAV_AUTOPILOT_ARDUPILOTMEGA;
+        hb.base_mode = static_cast<std::uint8_t>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED |
+                                                 (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0));
+        hb.custom_mode = custom_mode;
+        hb.system_status = MAV_STATE_ACTIVE;
+        mavlink_message_t m{};
+        mavlink_msg_heartbeat_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &hb);
+        receive(m);
+    }
+
+    void vehicle_gps(std::uint8_t fix_type) {
+        mavlink_gps_raw_int_t g{};
+        g.fix_type = fix_type;
+        g.satellites_visible = 10;
+        mavlink_message_t m{};
+        mavlink_msg_gps_raw_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &g);
+        receive(m);
+        mavlink_global_position_int_t p{};
+        p.lat = -353632621;  // ArduPilot SITL's default location
+        p.lon = 1491652374;
+        mavlink_msg_global_position_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &p);
+        receive(m);
+    }
+
+    void vehicle_acks_command(std::uint16_t command, std::uint8_t result) {
+        mavlink_command_ack_t a{};
+        a.command = command;
+        a.result = result;
+        a.target_system = kGcs;
+        a.target_component = kGcsComp;
+        mavlink_message_t m{};
+        mavlink_msg_command_ack_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &a);
+        receive(m);
+    }
+
+    // Upload: requests every item the GCS announced, then accepts. Returns the items received.
+    std::vector<mavlink_mission_item_int_t> vehicle_accepts_upload() {
+        mavlink_mission_count_t c{};
+        mavlink_msg_mission_count_decode(&mission_msgs.back(), &c);
+        std::vector<mavlink_mission_item_int_t> items;
+        for (std::uint16_t seq = 0; seq < c.count; ++seq) {
+            mavlink_mission_request_int_t r{};
+            r.target_system = kGcs;
+            r.target_component = kGcsComp;
+            r.seq = seq;
+            r.mission_type = MAV_MISSION_TYPE_MISSION;
+            mavlink_message_t m{};
+            mavlink_msg_mission_request_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &r);
+            receive(m);
+            mavlink_mission_item_int_t item{};
+            mavlink_msg_mission_item_int_decode(&mission_msgs.back(), &item);
+            items.push_back(item);
+        }
+        mavlink_mission_ack_t a{};
+        a.target_system = kGcs;
+        a.target_component = kGcsComp;
+        a.type = MAV_MISSION_ACCEPTED;
+        a.mission_type = MAV_MISSION_TYPE_MISSION;
+        mavlink_message_t m{};
+        mavlink_msg_mission_ack_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &a);
+        receive(m);
+        return items;
+    }
+
+    // Download: announces these items, then sends each one as the GCS requests it in turn.
+    void vehicle_sends_mission(const std::vector<mavlink_mission_item_int_t>& items) {
+        mavlink_mission_count_t c{};
+        c.target_system = kGcs;
+        c.target_component = kGcsComp;
+        c.count = static_cast<std::uint16_t>(items.size());
+        c.mission_type = MAV_MISSION_TYPE_MISSION;
+        mavlink_message_t m{};
+        mavlink_msg_mission_count_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &c);
+        receive(m);
+        for (auto item : items) {
+            item.target_system = kGcs;
+            item.target_component = kGcsComp;
+            mavlink_msg_mission_item_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &item);
+            receive(m);
+        }
+    }
+};
+
+}  // namespace
+
+// --- general ---
+
+TEST_F(ConsoleTest, BlankLineDoesNothing) {
+    run("");
+    run("   ");
+    EXPECT_TRUE(lines.empty());
+    EXPECT_TRUE(commands.empty());
+}
+
+TEST_F(ConsoleTest, UnknownCommandIsReported) {
+    run("barrel-roll");
+    EXPECT_TRUE(logged("unknown command 'barrel-roll' (type help)"));
+}
+
+TEST_F(ConsoleTest, HelpListsTheCommands) {
+    run("help");
+    EXPECT_TRUE(logged("takeoff [m]"));
+    EXPECT_TRUE(logged("mission fly"));
+}
+
+TEST_F(ConsoleTest, WatchCanBeTurnedOffAndOn) {
+    EXPECT_TRUE(console.watch());
+    run("watch off");
+    EXPECT_FALSE(console.watch());
+    run("watch on");
+    EXPECT_TRUE(console.watch());
+}
+
+TEST_F(ConsoleTest, QuitRequestsStop) {
+    EXPECT_FALSE(console.quit_requested());
+    run("quit");
+    EXPECT_TRUE(console.quit_requested());
+}
+
+TEST_F(ConsoleTest, ExitAlsoRequestsStop) {
+    run("exit");
+    EXPECT_TRUE(console.quit_requested());
+}
+
+TEST_F(ConsoleTest, StatusShowsTheVehicleOnlyWhileTheLinkIsUp) {
+    run("status");
+    EXPECT_EQ(lines.back(), "no vehicle link");
+
+    vehicle_heartbeat(true, mode::kGuided);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("status");
+    EXPECT_THAT(lines.back(), HasSubstr("GUIDED"));
+    EXPECT_THAT(lines.back(), HasSubstr("ARMED"));
+    EXPECT_THAT(lines.back(), HasSubstr("pos -35.363262,149.165237"));
+    EXPECT_THAT(lines.back(), HasSubstr("gps 3D 10 sats"));
+}
+
+// --- commands ---
+
+TEST_F(ConsoleTest, CommandsAreNotSentBeforeAVehicleIsHeard) {
+    run("arm");
+    EXPECT_TRUE(commands.empty());
+    EXPECT_FALSE(command_client.busy());  // not queued for later either
+    EXPECT_TRUE(logged("no vehicle link: arm not sent"));
+}
+
+TEST_F(ConsoleTest, CommandsAreNotSentAfterTheLinkIsLost) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    now += 4s;  // link timeout is 3 s
+    run("disarm");
+    EXPECT_TRUE(commands.empty());
+    EXPECT_TRUE(logged("no vehicle link: disarm not sent"));
+}
+
+TEST_F(ConsoleTest, ArmIsSentToTheVehicleAutopilot) {
+    vehicle_heartbeat(false, mode::kGuided);
+    run("arm");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(+commands[0].command, MAV_CMD_COMPONENT_ARM_DISARM);
+    EXPECT_EQ(+commands[0].target_system, kVehicle);
+    EXPECT_EQ(+commands[0].target_component, kAutopilot);
+    EXPECT_FLOAT_EQ(+commands[0].param1, 1.0F);
+    EXPECT_TRUE(logged("sending arm"));
+}
+
+TEST_F(ConsoleTest, CommandResultsAreLogged) {
+    vehicle_heartbeat(false, mode::kGuided);
+    run("arm");
+    vehicle_acks_command(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_ACCEPTED);
+    EXPECT_EQ(lines.back(), "arm: accepted");
+}
+
+TEST_F(ConsoleTest, ModeIsSetByName) {
+    vehicle_heartbeat(false, mode::kGuided);
+    run("mode Loiter");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(+commands[0].command, MAV_CMD_DO_SET_MODE);
+    EXPECT_EQ(mode_of(commands[0]), mode::kLoiter);
+}
+
+TEST_F(ConsoleTest, UnknownModeIsNotSent) {
+    vehicle_heartbeat(false, mode::kGuided);
+    run("mode warp");
+    EXPECT_TRUE(commands.empty());
+    EXPECT_TRUE(logged("unknown mode 'warp'"));
+}
+
+TEST_F(ConsoleTest, LandAndRtlAreModeChanges) {
+    vehicle_heartbeat(true, mode::kGuided);
+    run("land");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(mode_of(commands[0]), mode::kLand);
+    vehicle_acks_command(MAV_CMD_DO_SET_MODE, MAV_RESULT_ACCEPTED);
+    run("rtl");
+    ASSERT_EQ(commands.size(), 2U);
+    EXPECT_EQ(mode_of(commands[1]), mode::kRtl);
+}
+
+TEST_F(ConsoleTest, TakeoffAltitudeMustBe1To100m) {
+    vehicle_heartbeat(true, mode::kGuided);
+    run("takeoff 0.5");
+    run("takeoff 101");
+    run("takeoff high");
+    EXPECT_TRUE(commands.empty());
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), "takeoff altitude must be 1-100 m"), 3);
+}
+
+TEST_F(ConsoleTest, TakeoffDefaultsTo10m) {
+    vehicle_heartbeat(true, mode::kGuided);
+    run("takeoff");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(+commands[0].command, MAV_CMD_NAV_TAKEOFF);
+    EXPECT_FLOAT_EQ(+commands[0].param7, 10.0F);
+}
+
+TEST_F(ConsoleTest, TakeoffFromTheGroundIsOneFailSafeSequence) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    run("takeoff 20");
+    EXPECT_TRUE(logged("sending mode GUIDED -> arm -> takeoff to 20 m"));
+    ASSERT_EQ(commands.size(), 1U);  // one step at a time: GUIDED first
+    EXPECT_EQ(mode_of(commands[0]), mode::kGuided);
+
+    vehicle_acks_command(MAV_CMD_DO_SET_MODE, MAV_RESULT_DENIED);
+    EXPECT_EQ(commands.size(), 1U);  // arm and takeoff were never sent
+    EXPECT_TRUE(logged("mode GUIDED: denied"));
+    EXPECT_TRUE(logged("arm: cancelled"));
+    EXPECT_TRUE(logged("takeoff to 20 m: cancelled"));
+}
+
+// --- missions ---
+
+TEST_F(ConsoleTest, MissionCommandsNeedAVehicleLink) {
+    run("mission show");
+    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(logged("no vehicle link"));
+}
+
+TEST_F(ConsoleTest, UnknownMissionSubcommandShowsUsage) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    run("mission dance");
+    EXPECT_TRUE(logged("mission square [side] [alt] | mission show | mission fly"));
+}
+
+TEST_F(ConsoleTest, MissionSquareNeedsA3dFix) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    vehicle_gps(GPS_FIX_TYPE_2D_FIX);
+    run("mission square");
+    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(logged("no 3D GPS fix"));
+}
+
+TEST_F(ConsoleTest, MissionSquareSizeAndAltitudeAreChecked) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("mission square 3");
+    run("mission square 40 200");
+    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(logged("side must be 5-500 m and altitude 5-100 m"));
+}
+
+TEST_F(ConsoleTest, MissionSquareIsUploadedThenReadBackAndVerified) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("mission square");
+    ASSERT_FALSE(mission_msgs.empty());
+    EXPECT_EQ(last_mission_msgid(), MAVLINK_MSG_ID_MISSION_COUNT);
+
+    const auto stored = vehicle_accepts_upload();
+    EXPECT_EQ(stored.size(), 7U);
+    EXPECT_TRUE(logged("mission upload: success"));
+    EXPECT_EQ(last_mission_msgid(), MAVLINK_MSG_ID_MISSION_REQUEST_LIST);  // read-back started itself
+
+    vehicle_sends_mission(stored);
+    EXPECT_EQ(lines.back(), "mission verify: read back 7 items, all match");
+}
+
+TEST_F(ConsoleTest, MissionReadBackMismatchIsReported) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("mission square");
+    auto stored = vehicle_accepts_upload();
+    stored[3].x += 100;  // the vehicle stored a corner ~1 m off
+    vehicle_sends_mission(stored);
+    EXPECT_THAT(lines.back(), HasSubstr("mission verify: MISMATCH - item 3"));
+}
+
+TEST_F(ConsoleTest, OnlyOneMissionTransferAtATime) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("mission show");
+    run("mission square");
+    EXPECT_EQ(mission_msgs.size(), 1U);  // just the first REQUEST_LIST
+    EXPECT_TRUE(logged("a mission transfer is already in progress"));
+}
+
+TEST_F(ConsoleTest, MissionShowListsTheVehiclesMissionWithHomeFirst) {
+    vehicle_heartbeat(false, mode::kLoiter);
+    run("mission show");
+    EXPECT_EQ(last_mission_msgid(), MAVLINK_MSG_ID_MISSION_REQUEST_LIST);
+
+    mavlink_mission_item_int_t home{};
+    home.command = MAV_CMD_NAV_WAYPOINT;
+    home.frame = MAV_FRAME_GLOBAL;
+    home.mission_type = MAV_MISSION_TYPE_MISSION;
+    mavlink_mission_item_int_t takeoff = home;
+    takeoff.seq = 1;
+    takeoff.command = MAV_CMD_NAV_TAKEOFF;
+    takeoff.z = 15.0F;
+    vehicle_sends_mission({home, takeoff});
+
+    EXPECT_TRUE(logged("mission download: success: 2 items read"));
+    EXPECT_TRUE(logged("0 (home) WAYPOINT"));
+    EXPECT_TRUE(logged("1        TAKEOFF alt 15.0 m"));
+}
+
+TEST_F(ConsoleTest, MissionFlyWhenArmedSwitchesToAutoThenStarts) {
+    vehicle_heartbeat(true, mode::kGuided);
+    run("mission fly");
+    EXPECT_TRUE(logged("sending mode AUTO -> mission start"));
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(mode_of(commands[0]), mode::kAuto);
+    EXPECT_EQ(command_client.pending(), 2U);  // MISSION_START waits for AUTO to be accepted
+}

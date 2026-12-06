@@ -80,6 +80,15 @@ private:
     VehicleState state_;
 };
 
+// ArduCopter custom_mode numbers (HEARTBEAT.custom_mode, MAV_CMD_DO_SET_MODE param2) used here.
+namespace copter_mode {
+inline constexpr std::uint32_t kAuto = 3;
+inline constexpr std::uint32_t kGuided = 4;
+inline constexpr std::uint32_t kLoiter = 5;
+inline constexpr std::uint32_t kRtl = 6;
+inline constexpr std::uint32_t kLand = 9;
+}  // namespace copter_mode
+
 // ArduCopter flight mode name for HEARTBEAT.custom_mode.
 std::string copter_mode_name(std::uint32_t custom_mode);
 

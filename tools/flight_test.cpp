@@ -9,6 +9,7 @@
 #include "gcs/command.hpp"
 #include "gcs/mavlink_link.hpp"
 #include "gcs/mission.hpp"
+#include "gcs/plans.hpp"
 #include "gcs/tcp_transport.hpp"
 #include "gcs/telemetry.hpp"
 
@@ -26,8 +27,6 @@ namespace {
 using Clock = gcs::Telemetry::Clock;
 using namespace std::chrono_literals;
 
-constexpr std::uint32_t kAuto = 3;
-constexpr std::uint32_t kGuided = 4;
 constexpr float kSideM = 40.0F;
 constexpr float kAltM = 15.0F;
 constexpr auto kArmRetryInterval = 3s;
@@ -183,10 +182,10 @@ int main(int argc, char** argv) {
                         stage = Stage::Flying;
                     }
                 };
-                // One sequence: if AUTO is refused, MISSION_START is never sent.
+                // One sequence (armed, so AUTO then MISSION_START): if AUTO is refused,
+                // MISSION_START is never sent.
                 command_client.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1,
-                                         {gcs::cmd::set_mode(kAuto), gcs::cmd::mission_start()},
-                                         on_start_step, Clock::now());
+                                               gcs::plan::fly_mission(s), on_start_step, Clock::now());
             } else if (Clock::now() - arming_since > kArmDeadline) {
                 fail("could not arm within " + std::to_string(kArmDeadline.count()) + " s (last: " +
                      last_text + ")");
@@ -194,14 +193,9 @@ int main(int argc, char** argv) {
                 // Pre-arm checks fail until the EKF has converged: keep trying.
                 arm_in_flight = true;
                 ++arm_attempts;
-                std::vector<gcs::Command> steps;
-                if (s.custom_mode != kGuided) {
-                    steps.push_back(gcs::cmd::set_mode(kGuided));
-                }
-                steps.push_back(gcs::cmd::arm());
-                // One sequence: if GUIDED is refused, arm is cancelled (reported Cancelled) and
-                // the attempt ends either way.
-                command_client.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps),
+                // One sequence (GUIDED if needed, then arm): if GUIDED is refused, arm is
+                // cancelled (reported Cancelled) and the attempt ends either way.
+                command_client.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, gcs::plan::arm(s),
                     [&](const gcs::CommandResult& r) {
                         if (r.command.id != MAV_CMD_COMPONENT_ARM_DISARM) {
                             return;  // the mode step: its failure cancels arm, which ends the attempt
