@@ -39,6 +39,11 @@ protected:
                       [this](const CommandResult& r) { results.push_back(r); }, now);
     }
 
+    void submit_sequence(std::vector<gcs::Command> steps) {
+        client.submit_sequence(kVehicle, kAutopilot, std::move(steps),
+                               [this](const CommandResult& r) { results.push_back(r); }, now);
+    }
+
     void ack(std::uint16_t command, std::uint8_t result, std::uint8_t from = kVehicle) {
         mavlink_message_t msg{};
         mavlink_msg_command_ack_pack_chan(from, kAutopilot, MAVLINK_COMM_1, &msg, command, result,
@@ -166,6 +171,99 @@ TEST_F(CommandClientTest, CancellingFromAFailureCallbackStopsTheRestOfASequenceB
     EXPECT_EQ(results[1].outcome, CommandOutcome::Cancelled);
     EXPECT_EQ(results[1].attempts, 0);
     EXPECT_EQ(results[2].outcome, CommandOutcome::Cancelled);
+    EXPECT_FALSE(client.busy());
+}
+
+TEST_F(CommandClientTest, SequenceSendsEachStepAfterThePreviousIsAccepted) {
+    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm(), gcs::cmd::takeoff(10)});
+    ASSERT_EQ(sent.size(), 1U);
+    EXPECT_EQ(sent_command(0), MAV_CMD_DO_SET_MODE);
+
+    ack(MAV_CMD_DO_SET_MODE, MAV_RESULT_ACCEPTED);
+    ASSERT_EQ(sent.size(), 2U);
+    EXPECT_EQ(sent_command(1), MAV_CMD_COMPONENT_ARM_DISARM);
+
+    ack(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_ACCEPTED);
+    ASSERT_EQ(sent.size(), 3U);
+    EXPECT_EQ(sent_command(2), MAV_CMD_NAV_TAKEOFF);
+
+    ack(MAV_CMD_NAV_TAKEOFF, MAV_RESULT_ACCEPTED);
+    ASSERT_EQ(results.size(), 3U);
+    for (const auto& r : results) {
+        EXPECT_EQ(r.outcome, CommandOutcome::Accepted) << r.command.label;
+    }
+    EXPECT_FALSE(client.busy());
+}
+
+TEST_F(CommandClientTest, FailedStepCancelsTheRestOfItsSequenceWithoutSendingThem) {
+    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm(), gcs::cmd::takeoff(10)});
+
+    ack(MAV_CMD_DO_SET_MODE, MAV_RESULT_DENIED);
+    EXPECT_EQ(sent.size(), 1U) << "arm and takeoff must never be transmitted";
+    ASSERT_EQ(results.size(), 3U);
+    EXPECT_EQ(results[0].outcome, CommandOutcome::Denied);
+    EXPECT_EQ(results[1].command.id, MAV_CMD_COMPONENT_ARM_DISARM);
+    EXPECT_EQ(results[1].outcome, CommandOutcome::Cancelled);
+    EXPECT_EQ(results[1].attempts, 0);
+    EXPECT_EQ(results[2].command.id, MAV_CMD_NAV_TAKEOFF);
+    EXPECT_EQ(results[2].outcome, CommandOutcome::Cancelled);
+    EXPECT_FALSE(client.busy());
+}
+
+TEST_F(CommandClientTest, TimedOutStepAlsoCancelsTheRestOfItsSequence) {
+    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm()});
+    advance(1500ms);
+    advance(1500ms);
+    advance(1500ms);  // three unanswered attempts
+    EXPECT_EQ(sent.size(), 3U) << "only the mode change, three times";
+    ASSERT_EQ(results.size(), 2U);
+    EXPECT_EQ(results[0].outcome, CommandOutcome::TimedOut);
+    EXPECT_EQ(results[1].outcome, CommandOutcome::Cancelled);
+}
+
+TEST_F(CommandClientTest, FailureDoesNotCancelCommandsSubmittedSeparately) {
+    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm()});
+    submit(gcs::cmd::set_mode(5));  // typed separately: not part of the sequence
+
+    ack(MAV_CMD_DO_SET_MODE, MAV_RESULT_FAILED);
+    ASSERT_EQ(results.size(), 2U) << "the failed step and its own cancelled arm only";
+    EXPECT_EQ(results[1].command.id, MAV_CMD_COMPONENT_ARM_DISARM);
+    EXPECT_EQ(results[1].outcome, CommandOutcome::Cancelled);
+
+    ASSERT_EQ(sent.size(), 2U) << "the separate command is sent next";
+    EXPECT_FLOAT_EQ(+sent[1].param2, 5.0F);
+    EXPECT_TRUE(client.busy());
+}
+
+TEST_F(CommandClientTest, SeparateSingleCommandsAreIndependent) {
+    submit(gcs::cmd::arm());
+    submit(gcs::cmd::set_mode(5));
+
+    ack(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_TEMPORARILY_REJECTED);
+    ASSERT_EQ(sent.size(), 2U);
+    EXPECT_EQ(sent_command(1), MAV_CMD_DO_SET_MODE);
+    ack(MAV_CMD_DO_SET_MODE, MAV_RESULT_ACCEPTED);
+    ASSERT_EQ(results.size(), 2U);
+    EXPECT_EQ(results[0].outcome, CommandOutcome::TemporarilyRejected);
+    EXPECT_EQ(results[1].outcome, CommandOutcome::Accepted);
+}
+
+TEST_F(CommandClientTest, CancelAllStopsEverySequence) {
+    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm()});
+    submit(gcs::cmd::set_mode(5));
+    client.cancel_all();
+    EXPECT_EQ(sent.size(), 1U);
+    ASSERT_EQ(results.size(), 3U);
+    for (const auto& r : results) {
+        EXPECT_EQ(r.outcome, CommandOutcome::Cancelled) << r.command.label;
+    }
+    EXPECT_FALSE(client.busy());
+}
+
+TEST_F(CommandClientTest, EmptySequenceDoesNothing) {
+    submit_sequence({});
+    EXPECT_TRUE(sent.empty());
+    EXPECT_TRUE(results.empty());
     EXPECT_FALSE(client.busy());
 }
 

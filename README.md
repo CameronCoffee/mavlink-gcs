@@ -187,13 +187,16 @@ Input is read on its own thread, so typing never blocks the MAVLink loop.
 - no ACK within 1.5 s: resend with `confirmation` incremented, up to 3 attempts, then `timed out`
 - `MAV_RESULT_IN_PROGRESS`: stop resending and wait up to 10 s for the final result
 - accepted / denied / failed / unsupported / temporarily rejected reported to a callback
-- `cancel_all()`: the app uses it so a failed step stops the rest of a sequence (no arming if the
-  mode change failed). Results are reported before the next command is sent, so a cancelled
-  command is never transmitted.
+- `submit_sequence()` for steps that depend on each other (`takeoff` = mode GUIDED → arm → takeoff):
+  if a step isn't accepted, the rest of **that sequence** is cancelled and never transmitted (no
+  arming after a failed mode change). Commands submitted separately are unaffected. The rule lives
+  in `CommandClient`, so it's unit-tested and the console and the flight test share it.
+- `cancel_all()` for an explicit "stop everything"
 
 Like `Telemetry`, it does no I/O (sending goes through a function) and takes time as a parameter,
 so its unit tests cover the timing exactly: resend at 1500 ms not 1499, late ACK after a resend,
-IN_PROGRESS, ACKs for other commands or systems, ordering, and cancellation mid-sequence.
+IN_PROGRESS, ACKs for other commands or systems, ordering, a failed or timed-out step cancelling
+only its own sequence, and `cancel_all()`.
 
 ### Verified against SITL
 

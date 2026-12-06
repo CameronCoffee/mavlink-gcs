@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <utility>
 
 namespace gcs {
@@ -66,8 +67,22 @@ CommandClient::CommandClient(Sender sender, Options options)
 
 void CommandClient::submit(std::uint8_t target_system, std::uint8_t target_component, Command command,
                            Callback on_done, Clock::time_point now) {
-    queue_.push_back({target_system, target_component, std::move(command), std::move(on_done)});
-    if (queue_.size() == 1) {
+    std::vector<Command> steps;
+    steps.push_back(std::move(command));
+    submit_sequence(target_system, target_component, std::move(steps), std::move(on_done), now);
+}
+
+void CommandClient::submit_sequence(std::uint8_t target_system, std::uint8_t target_component,
+                                    std::vector<Command> steps, Callback on_done, Clock::time_point now) {
+    if (steps.empty()) {
+        return;
+    }
+    const bool was_idle = queue_.empty();
+    const std::uint64_t sequence = next_sequence_++;
+    for (auto& step : steps) {
+        queue_.push_back({target_system, target_component, std::move(step), on_done, sequence});
+    }
+    if (was_idle) {
         transmit(queue_.front(), now);
     }
 }
@@ -130,10 +145,26 @@ void CommandClient::tick(Clock::time_point now) {
 void CommandClient::finish(CommandOutcome outcome, Clock::time_point now) {
     Pending done = std::move(queue_.front());
     queue_.pop_front();
-    // Report first: the callback may cancel the rest of a sequence (e.g. don't arm if the
-    // mode change failed), so nothing queued is sent until it has returned.
+
+    // Fail-safe: a step that wasn't accepted takes the rest of its sequence with it. They are
+    // removed from the queue before anything else happens, so they can never be transmitted.
+    std::vector<Pending> cancelled;
+    if (outcome != CommandOutcome::Accepted) {
+        const auto rest = std::stable_partition(queue_.begin(), queue_.end(), [&](const Pending& p) {
+            return p.sequence != done.sequence;
+        });
+        std::move(rest, queue_.end(), std::back_inserter(cancelled));
+        queue_.erase(rest, queue_.end());
+    }
+
+    // Report before sending anything else: callbacks may submit or cancel_all().
     if (done.on_done) {
         done.on_done({std::move(done.command), outcome, done.attempts});
+    }
+    for (auto& p : cancelled) {
+        if (p.on_done) {
+            p.on_done({std::move(p.command), CommandOutcome::Cancelled, p.attempts});
+        }
     }
     if (!queue_.empty() && queue_.front().attempts == 0) {
         transmit(queue_.front(), now);

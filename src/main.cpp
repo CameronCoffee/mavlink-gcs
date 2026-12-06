@@ -24,6 +24,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -155,28 +156,29 @@ int main(int argc, char** argv) {
     auto next_heartbeat = Clock::now();
     auto next_status = Clock::now() + 1s;
 
-    // Logs each command's result; on failure, cancels the rest of a sequence.
-    const auto report = [&commands](const gcs::CommandResult& r) {
+    // Logs each command's result.
+    const auto report = [](const gcs::CommandResult& r) {
         std::string text = r.command.label + ": " + gcs::to_string(r.outcome);
         if (r.attempts > 1) {
             text += " (" + std::to_string(r.attempts) + " attempts)";
         }
         log(text);
-        if (r.outcome != gcs::CommandOutcome::Accepted && r.outcome != gcs::CommandOutcome::Cancelled &&
-            commands.busy()) {
-            log("cancelling the rest of the sequence");
-            commands.cancel_all();
-        }
     };
 
-    const auto submit = [&](gcs::Command c) {
+    // Sends steps that depend on each other as one sequence: CommandClient cancels the rest
+    // if a step fails (no arming after a failed mode change).
+    const auto submit = [&](std::vector<gcs::Command> steps) {
+        std::string labels;
+        for (const auto& step : steps) {
+            labels += (labels.empty() ? "" : " -> ") + step.label;
+        }
         const auto target = telemetry.target_system();
         if (!target || !telemetry.link_ok(Clock::now())) {
-            log("no vehicle link: " + c.label + " not sent");
+            log("no vehicle link: " + labels + " not sent");
             return;
         }
-        log("sending " + c.label);
-        commands.submit(*target, MAV_COMP_ID_AUTOPILOT1, std::move(c), report, Clock::now());
+        log("sending " + labels);
+        commands.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps), report, Clock::now());
     };
 
     const auto execute = [&](const std::string& line) {
@@ -197,14 +199,14 @@ int main(int argc, char** argv) {
             watch = arg != "off";
             log(std::string("watch ") + (watch ? "on" : "off"));
         } else if (verb == "arm") {
-            submit(gcs::cmd::arm());
+            submit({gcs::cmd::arm()});
         } else if (verb == "disarm") {
-            submit(gcs::cmd::disarm());
+            submit({gcs::cmd::disarm()});
         } else if (verb == "mode") {
             std::string name;
             in >> name;
             if (const auto mode = gcs::copter_mode_from_name(name)) {
-                submit(gcs::cmd::set_mode(*mode));
+                submit({gcs::cmd::set_mode(*mode)});
             } else {
                 log("unknown mode '" + name + "'");
             }
@@ -216,13 +218,15 @@ int main(int argc, char** argv) {
                 return;
             }
             constexpr std::uint32_t kGuided = 4;
+            std::vector<gcs::Command> steps;
             if (s.custom_mode != kGuided) {
-                submit(gcs::cmd::set_mode(kGuided));
+                steps.push_back(gcs::cmd::set_mode(kGuided));
             }
             if (!s.armed) {
-                submit(gcs::cmd::arm());
+                steps.push_back(gcs::cmd::arm());
             }
-            submit(gcs::cmd::takeoff(altitude));
+            steps.push_back(gcs::cmd::takeoff(altitude));
+            submit(std::move(steps));
         } else if (verb == "mission") {
             std::string sub;
             in >> sub;
@@ -286,21 +290,23 @@ int main(int argc, char** argv) {
             } else if (sub == "fly") {
                 constexpr std::uint32_t kGuided = 4;
                 constexpr std::uint32_t kAuto = 3;
+                std::vector<gcs::Command> steps;
                 if (!s.armed && s.custom_mode != kGuided) {
-                    submit(gcs::cmd::set_mode(kGuided));  // arm in GUIDED: ArduCopter won't arm in AUTO
+                    steps.push_back(gcs::cmd::set_mode(kGuided));  // arm in GUIDED: ArduCopter won't arm in AUTO
                 }
                 if (!s.armed) {
-                    submit(gcs::cmd::arm());
+                    steps.push_back(gcs::cmd::arm());
                 }
-                submit(gcs::cmd::set_mode(kAuto));
-                submit(gcs::cmd::mission_start());
+                steps.push_back(gcs::cmd::set_mode(kAuto));
+                steps.push_back(gcs::cmd::mission_start());
+                submit(std::move(steps));
             } else {
                 log("mission square [side] [alt] | mission show | mission fly");
             }
         } else if (verb == "land") {
-            submit(gcs::cmd::set_mode(9));
+            submit({gcs::cmd::set_mode(9)});
         } else if (verb == "rtl") {
-            submit(gcs::cmd::set_mode(6));
+            submit({gcs::cmd::set_mode(6)});
         } else if (verb == "quit" || verb == "exit") {
             g_stop = true;
         } else {

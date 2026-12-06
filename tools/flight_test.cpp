@@ -19,6 +19,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -181,10 +182,10 @@ int main(int argc, char** argv) {
                         stage = Stage::Flying;
                     }
                 };
-                commands.submit(*target, MAV_COMP_ID_AUTOPILOT1, gcs::cmd::set_mode(kAuto), on_start_step,
-                                Clock::now());
-                commands.submit(*target, MAV_COMP_ID_AUTOPILOT1, gcs::cmd::mission_start(), on_start_step,
-                                Clock::now());
+                // One sequence: if AUTO is refused, MISSION_START is never sent.
+                commands.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1,
+                                         {gcs::cmd::set_mode(kAuto), gcs::cmd::mission_start()},
+                                         on_start_step, Clock::now());
             } else if (Clock::now() - arming_since > kArmDeadline) {
                 fail("could not arm within " + std::to_string(kArmDeadline.count()) + " s (last: " +
                      last_text + ")");
@@ -192,12 +193,18 @@ int main(int argc, char** argv) {
                 // Pre-arm checks fail until the EKF has converged: keep trying.
                 arm_in_flight = true;
                 ++arm_attempts;
+                std::vector<gcs::Command> steps;
                 if (s.custom_mode != kGuided) {
-                    commands.submit(*target, MAV_COMP_ID_AUTOPILOT1, gcs::cmd::set_mode(kGuided), nullptr,
-                                    Clock::now());
+                    steps.push_back(gcs::cmd::set_mode(kGuided));
                 }
-                commands.submit(*target, MAV_COMP_ID_AUTOPILOT1, gcs::cmd::arm(),
+                steps.push_back(gcs::cmd::arm());
+                // One sequence: if GUIDED is refused, arm is cancelled (reported Cancelled) and
+                // the attempt ends either way.
+                commands.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps),
                     [&](const gcs::CommandResult& r) {
+                        if (r.command.id != MAV_CMD_COMPONENT_ARM_DISARM) {
+                            return;  // the mode step: its failure cancels arm, which ends the attempt
+                        }
                         arm_in_flight = false;
                         next_arm_attempt = Clock::now() + kArmRetryInterval;
                         if (r.outcome != gcs::CommandOutcome::Accepted && arm_attempts % 5 == 1) {
