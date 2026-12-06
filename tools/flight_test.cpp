@@ -53,8 +53,8 @@ int main(int argc, char** argv) {
     gcs::TcpTransport tcp(host, port);
     gcs::MavlinkLink link(tcp);
     gcs::Telemetry telemetry;
-    gcs::CommandClient commands([&link](const mavlink_command_long_t& c) { return link.send_command(c); });
-    gcs::MissionClient missions(link.system_id(), link.component_id(), link.channel(),
+    gcs::CommandClient command_client([&link](const mavlink_command_long_t& c) { return link.send_command(c); });
+    gcs::MissionClient mission_client(link.system_id(), link.component_id(), link.channel(),
                                 [&link](const mavlink_message_t& m) { return link.send(m); });
 
     Stage stage = Stage::Connecting;
@@ -99,14 +99,14 @@ int main(int argc, char** argv) {
         if (!link.poll(50, [&](const mavlink_message_t& msg) {
                 const auto t = Clock::now();
                 telemetry.handle(msg, t);
-                commands.handle(msg, t);
-                missions.handle(msg, t);
+                command_client.handle(msg, t);
+                mission_client.handle(msg, t);
             })) {
             fail("TCP connection lost");
             break;
         }
-        commands.tick(Clock::now());
-        missions.tick(Clock::now());
+        command_client.tick(Clock::now());
+        mission_client.tick(Clock::now());
 
         const auto& s = telemetry.state();
         const bool link_ok = telemetry.link_ok(Clock::now());
@@ -141,14 +141,14 @@ int main(int argc, char** argv) {
                 mission = gcs::mission::square(s.lat_deg, s.lon_deg, kSideM, kAltM);
                 log("3D fix; uploading " + std::to_string(mission.size()) + "-item square mission");
                 stage = Stage::Uploading;
-                missions.upload(*target, MAV_COMP_ID_AUTOPILOT1, mission,
+                mission_client.upload(*target, MAV_COMP_ID_AUTOPILOT1, mission,
                     [&, sys = *target](const gcs::MissionResult& r) {
                         if (r.outcome != gcs::MissionOutcome::Success) {
                             fail("upload " + gcs::to_string(r));
                             return;
                         }
                         log("upload: " + gcs::to_string(r));
-                        missions.download(sys, MAV_COMP_ID_AUTOPILOT1,
+                        mission_client.download(sys, MAV_COMP_ID_AUTOPILOT1,
                             [&](const gcs::MissionResult& d, const std::vector<gcs::MissionItem>& back) {
                                 if (d.outcome != gcs::MissionOutcome::Success) {
                                     fail("read-back " + gcs::to_string(d));
@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
                     }
                 };
                 // One sequence: if AUTO is refused, MISSION_START is never sent.
-                commands.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1,
+                command_client.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1,
                                          {gcs::cmd::set_mode(kAuto), gcs::cmd::mission_start()},
                                          on_start_step, Clock::now());
             } else if (Clock::now() - arming_since > kArmDeadline) {
@@ -200,7 +200,7 @@ int main(int argc, char** argv) {
                 steps.push_back(gcs::cmd::arm());
                 // One sequence: if GUIDED is refused, arm is cancelled (reported Cancelled) and
                 // the attempt ends either way.
-                commands.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps),
+                command_client.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps),
                     [&](const gcs::CommandResult& r) {
                         if (r.command.id != MAV_CMD_COMPONENT_ARM_DISARM) {
                             return;  // the mode step: its failure cancels arm, which ends the attempt

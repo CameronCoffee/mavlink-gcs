@@ -26,7 +26,7 @@ verification. Developed and tested against the real ArduCopter autopilot running
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
-- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 45 GoogleTest /
+- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 52 GoogleTest /
   gMock tests check timing to the millisecond without sleeping
 - **CI:** every push builds, runs the unit tests, then starts ArduPilot SITL in Docker and flies a
   full mission headless, failing the build if any step doesn't happen
@@ -265,13 +265,13 @@ registers each test with CTest individually.
 docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /build --output-on-failure"
 ```
 
-45 tests, all passing:
+52 tests, all passing:
 
 | Suite | Tests | Style |
 |-------|-------|-------|
 | `Telemetry` | 9 | plain `TEST`: decoding, unit conversion, link timeout boundary, lock-on, mission progress |
 | `MavlinkLink` | 6 | `MockTransport` (gMock): reads scripted with actions, writes captured; `Times(0)` / `WillOnce` check exactly what goes on the wire |
-| `CommandClientTest` | 8 | `TEST_F` fixture with an injected clock: resend at 1500 ms not 1499, IN_PROGRESS, ordering, cancel mid-sequence |
+| `CommandClientTest` | 15 | `TEST_F` fixture with an injected clock: resend at 1500 ms not 1499, IN_PROGRESS, ordering, sequences (a failed or timed-out step cancels only the rest of its own sequence), `cancel_all()` |
 | `CommandResultMapping` | 4 | `TEST_P`, one case per `MAV_RESULT` |
 | `CommandClientSender` | 1 | `MockFunction` as the send function: a failed send is retried |
 | `CommandBuilders` | 2 | command parameters and mode names |

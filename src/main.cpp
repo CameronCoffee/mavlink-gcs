@@ -140,8 +140,8 @@ int main(int argc, char** argv) {
     gcs::TcpTransport tcp(host, port);
     gcs::MavlinkLink link(tcp);
     gcs::Telemetry telemetry;
-    gcs::CommandClient commands([&link](const mavlink_command_long_t& c) { return link.send_command(c); });
-    gcs::MissionClient missions(link.system_id(), link.component_id(), link.channel(),
+    gcs::CommandClient command_client([&link](const mavlink_command_long_t& c) { return link.send_command(c); });
+    gcs::MissionClient mission_client(link.system_id(), link.component_id(), link.channel(),
                                 [&link](const mavlink_message_t& m) { return link.send(m); });
     ConsoleInput input;
     std::optional<int> last_mission_current;
@@ -168,6 +168,7 @@ int main(int argc, char** argv) {
     // Sends steps that depend on each other as one sequence: CommandClient cancels the rest
     // if a step fails (no arming after a failed mode change).
     const auto submit = [&](std::vector<gcs::Command> steps) {
+        // labels are for logging
         std::string labels;
         for (const auto& step : steps) {
             labels += (labels.empty() ? "" : " -> ") + step.label;
@@ -178,7 +179,7 @@ int main(int argc, char** argv) {
             return;
         }
         log("sending " + labels);
-        commands.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps), report, Clock::now());
+        command_client.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps), report, Clock::now());
     };
 
     const auto execute = [&](const std::string& line) {
@@ -235,7 +236,7 @@ int main(int argc, char** argv) {
                 log("no vehicle link");
                 return;
             }
-            if (missions.busy()) {
+            if (mission_client.busy()) {
                 log("a mission transfer is already in progress");
                 return;
             }
@@ -256,14 +257,14 @@ int main(int argc, char** argv) {
                     std::to_string(static_cast<int>(side)) + " m side, " +
                     std::to_string(static_cast<int>(altitude)) + " m altitude");
                 const std::uint8_t sys = *target;
-                missions.upload(sys, MAV_COMP_ID_AUTOPILOT1, items,
-                    [&missions, sys, items](const gcs::MissionResult& r) {
+                mission_client.upload(sys, MAV_COMP_ID_AUTOPILOT1, items,
+                    [&mission_client, sys, items](const gcs::MissionResult& r) {
                         log("mission upload: " + gcs::to_string(r));
                         if (r.outcome != gcs::MissionOutcome::Success) {
                             return;
                         }
                         // Read it back and check the vehicle stored what we sent.
-                        missions.download(sys, MAV_COMP_ID_AUTOPILOT1,
+                        mission_client.download(sys, MAV_COMP_ID_AUTOPILOT1,
                             [items](const gcs::MissionResult& d, const std::vector<gcs::MissionItem>& back) {
                                 if (d.outcome != gcs::MissionOutcome::Success) {
                                     log("mission verify: read-back " + gcs::to_string(d));
@@ -278,7 +279,7 @@ int main(int argc, char** argv) {
                     },
                     Clock::now());
             } else if (sub == "show") {
-                missions.download(*target, MAV_COMP_ID_AUTOPILOT1,
+                mission_client.download(*target, MAV_COMP_ID_AUTOPILOT1,
                     [](const gcs::MissionResult& r, const std::vector<gcs::MissionItem>& items) {
                         log("mission download: " + gcs::to_string(r));
                         for (std::size_t i = 0; i < items.size(); ++i) {
@@ -346,14 +347,14 @@ int main(int argc, char** argv) {
         if (!link.poll(50, [&](const mavlink_message_t& msg) {
                 const auto t = Clock::now();
                 telemetry.handle(msg, t);
-                commands.handle(msg, t);
-                missions.handle(msg, t);
+                command_client.handle(msg, t);
+                mission_client.handle(msg, t);
             })) {
             log("TCP connection lost");
             continue;
         }
-        commands.tick(Clock::now());
-        missions.tick(Clock::now());
+        command_client.tick(Clock::now());
+        mission_client.tick(Clock::now());
 
         const bool link_ok = telemetry.link_ok(Clock::now());
         if (link_ok != link_was_ok) {
