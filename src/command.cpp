@@ -1,4 +1,4 @@
-#include "gcs/commands.hpp"
+#include "gcs/command.hpp"
 
 #include "gcs/telemetry.hpp"
 

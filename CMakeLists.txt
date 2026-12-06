@@ -29,7 +29,7 @@ add_library(mavlink_headers INTERFACE)
 target_include_directories(mavlink_headers SYSTEM INTERFACE ${mavlink_SOURCE_DIR})
 
 add_library(gcs_core
-  src/commands.cpp
+  src/command.cpp
   src/mavlink_link.cpp
   src/mission.cpp
   src/telemetry.cpp

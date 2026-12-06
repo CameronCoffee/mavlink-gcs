@@ -6,7 +6,7 @@
 // Commands: help, status, watch on|off, arm, disarm, mode <name>, takeoff [m], land, rtl,
 //           mission square [side] [alt], mission show, mission fly, quit
 
-#include "gcs/commands.hpp"
+#include "gcs/command.hpp"
 #include "gcs/mavlink_link.hpp"
 #include "gcs/mission.hpp"
 #include "gcs/tcp_transport.hpp"

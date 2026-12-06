@@ -180,7 +180,7 @@ docker compose run --rm dev /build/gcs sitl 5760
 Commands: `status`, `watch on|off`, `arm`, `disarm`, `mode <name>`, `takeoff [m]`, `land`, `rtl`, `quit`.
 Input is read on its own thread, so typing never blocks the MAVLink loop.
 
-`CommandClient` (`src/commands.cpp`) implements the MAVLink command protocol for `COMMAND_LONG`:
+`CommandClient` (`src/command.cpp`) implements the MAVLink command protocol for `COMMAND_LONG`:
 
 - one command in flight at a time; later ones queue in order
 - `COMMAND_ACK` is matched on command id and vehicle system id

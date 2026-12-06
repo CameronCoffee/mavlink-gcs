@@ -7,7 +7,7 @@
 // can't be bound to a reference (EXPECT_EQ takes its arguments by const reference). Tests copy such
 // fields first, e.g. EXPECT_EQ(+msg.seq, 3) - unary plus makes a temporary.
 
-#include "gcs/commands.hpp"
+#include "gcs/command.hpp"
 #include "gcs/mission.hpp"
 
 #include <ostream>

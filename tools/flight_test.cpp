@@ -6,7 +6,7 @@
 //
 //   flight_test [host] [port] [timeout_s]      default: sitl 5760 300
 
-#include "gcs/commands.hpp"
+#include "gcs/command.hpp"
 #include "gcs/mavlink_link.hpp"
 #include "gcs/mission.hpp"
 #include "gcs/tcp_transport.hpp"
