@@ -1,5 +1,7 @@
 # mavlink-gcs
 
+[![CI](https://github.com/CameronCoffee/mavlink-gcs/actions/workflows/ci.yml/badge.svg)](https://github.com/CameronCoffee/mavlink-gcs/actions/workflows/ci.yml)
+
 A C++20 ground control station that talks [MAVLink](https://mavlink.io) to a drone autopilot:
 live telemetry, link monitoring, commands with acknowledgement, and mission upload with read-back
 verification. Developed and tested against the real ArduCopter autopilot running in simulation
@@ -322,3 +324,7 @@ The final `MISSION_ITEM_REACHED` can arrive just after the disarm, so the check 
 Verified locally against a freshly created SITL container: PASS in 131 s (12 arm attempts while
 the EKF converged, 6 of 6 items reached, max altitude 15.1 m, 0 parse errors). Also built on
 Ubuntu 24.04 / GCC 13 (the CI runner's toolchain): no warnings, 45/45 tests pass.
+
+## License
+
+[MIT](LICENSE). The MAVLink headers and GoogleTest fetched at build time keep their own licences.
