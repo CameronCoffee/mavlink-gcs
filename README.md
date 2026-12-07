@@ -19,10 +19,12 @@ verification. Developed and tested against the real ArduCopter autopilot running
 
 ## Highlights
 
-- **Protocol implementations, not a wrapper library:** MAVLink framing and CRC on raw bytes,
-  the [command protocol](https://mavlink.io/en/services/command.html) (ACK matching, resend with
+- **Protocol logic, not an SDK:** framing, CRC and packing come from the official MAVLink C headers
+  ([c_library_v2](https://github.com/mavlink/c_library_v2)); the
+  [command protocol](https://mavlink.io/en/services/command.html) (ACK matching, resend with
   `confirmation`, IN_PROGRESS) and the [mission protocol](https://mavlink.io/en/services/mission.html)
-  (vehicle-driven upload, download, retries, NACKs)
+  (vehicle-driven upload, download, retries, NACKs) are implemented here, rather than taken from a
+  higher-level library such as MAVSDK
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
@@ -50,14 +52,20 @@ docker compose run --rm dev /build/flight_test sitl 5760   # the CI flight test
 ```
  main.cpp (console: I/O + loop)            flight_test.cpp (CI)
         │                                         │
-        ├── Console        typed commands: parse, validate, send    (clock + log injected)
-        │      └── plan::  steps still needed for takeoff / arm / mission  (pure) ◄── flight_test too
-        ├── Telemetry       vehicle state, link health          (pure, time injected)
-        ├── CommandClient   COMMAND_LONG / COMMAND_ACK          (pure, time injected)
-        ├── MissionClient   mission upload / download           (pure, time injected)
-        └── MavlinkLink     framing, CRC, packing
+        ├── Console        typed commands: parse, validate, send    (clock + output passed in)
+        │      └── plan::  steps still needed for takeoff / arm / mission  (no I/O, no state) ◄── flight_test too
+        ├── Telemetry       vehicle state, link health          (no I/O, time passed in)
+        ├── CommandClient   COMMAND_LONG / COMMAND_ACK          (no I/O, time passed in)
+        ├── MissionClient   mission upload / download           (no I/O, time passed in)
+        └── MavlinkLink     framing, CRC, packing   (official MAVLink C headers)
                  └── Transport (interface) ── TcpTransport (POSIX) | MockTransport (gMock)
 ```
+
+**No I/O, time passed in:** the class never touches the network or reads the clock itself. It sends
+messages through a function it is given, and each call is told the current time. The program wires
+these to TCP and the system clock; the unit tests wire them to a list of captured messages and a fake
+clock, so timeouts and resends are checked to the millisecond without waiting.
+**No state:** `plan::` is plain functions whose result depends only on their arguments.
 
 | Path | Contents |
 |------|----------|
@@ -137,7 +145,7 @@ What it does:
 ### Design
 
 ```
- main.cpp ── Telemetry (pure state + link health, time injected)
+ main.cpp ── Telemetry (vehicle state + link health; no I/O, time passed in)
     │
     └─ MavlinkLink (framing, CRC, packing) ── Transport (interface)
                                                  ├─ TcpTransport (POSIX sockets)
@@ -159,7 +167,7 @@ What it does:
 See [Testing](#testing) for the framework and layout. At this step:
 
 - heartbeat → identity, flight mode, armed state; GCS heartbeats don't count as a vehicle
-- link timeout boundary and recovery (time is injected, no sleeping)
+- link timeout boundary and recovery (time is passed in, no sleeping)
 - unit conversion: 1e7 degrees, millimetres, radians
 - messages before lock-on and from other systems are ignored
 - 50-character `STATUSTEXT` with no null terminator
@@ -275,13 +283,13 @@ docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /b
 |-------|-------|-------|
 | `Telemetry` | 9 | plain `TEST`: decoding, unit conversion, link timeout boundary, lock-on, mission progress |
 | `MavlinkLink` | 8 | `MockTransport` (gMock): reads scripted with actions, writes captured; `Times(0)` / `WillOnce` check exactly what goes on the wire; each link owns its parser state, and `reset_parser()` drops a half message |
-| `CommandClientTest` | 15 | `TEST_F` fixture with an injected clock: resend at 1500 ms not 1499, IN_PROGRESS, ordering, sequences (a failed or timed-out step cancels only the rest of its own sequence), `cancel_all()` |
+| `CommandClientTest` | 15 | `TEST_F` fixture with a fake clock: resend at 1500 ms not 1499, IN_PROGRESS, ordering, sequences (a failed or timed-out step cancels only the rest of its own sequence), `cancel_all()` |
 | `CommandResultMapping` | 4 | `TEST_P`, one case per `MAV_RESULT` |
 | `CommandClientSender` | 1 | `MockFunction` as the send function: a failed send is retried |
 | `CommandBuilders` | 2 | command parameters and mode names |
 | `MissionClientTest` | 12 | `TEST_F` fixture that plays the vehicle side of the mission protocol |
 | `MissionSquare`, `MissionCompare` | 3 | mission geometry and read-back comparison rules |
-| `Plans` | 9 | plain `TEST` on pure functions: which steps each vehicle state needs |
+| `Plans` | 9 | plain `TEST` on stateless functions: which steps each vehicle state needs |
 | `ConsoleTest` | 26 | `TEST_F` wiring `Console` to the real `Telemetry` and clients with captured sends, a fake clock and captured output; the test plays the vehicle (link loss, a denied mode change cancelling a takeoff, a full upload → read-back → verify, a mismatch) |
 
 Conventions:

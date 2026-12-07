@@ -3,7 +3,8 @@ services:
     build: ./sim
     image: mavlink-gcs/ardupilot-sitl:copter-4.5
     container_name: sitl
-    # Published on localhost only: MAVLink has no authentication, so keep the simulator off the LAN.
+    # Published on localhost only: MAVLink is unauthenticated and unencrypted by default, so keep the
+    # simulator off the LAN.
     ports:
       - "127.0.0.1:5760:5760"   # primary MAVLink link (QGroundControl / ground station)
       - "127.0.0.1:5762:5762"   # secondary link (scripts / tests)
