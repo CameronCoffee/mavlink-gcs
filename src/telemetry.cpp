@@ -150,6 +150,25 @@ std::string copter_mode_name(std::uint32_t custom_mode) {
     }
 }
 
+std::string sub_mode_name(std::uint32_t custom_mode) {
+    switch (custom_mode) {
+    case 0: return "STABILIZE";
+    case 1: return "ACRO";
+    case 2: return "ALT_HOLD";  // depth hold
+    case 3: return "AUTO";
+    case 4: return "GUIDED";
+    case 7: return "CIRCLE";
+    case 9: return "SURFACE";
+    case 16: return "POSHOLD";
+    case 19: return "MANUAL";
+    default: return "MODE(" + std::to_string(custom_mode) + ")";
+    }
+}
+
+std::string mode_name(std::uint8_t mav_type, std::uint32_t custom_mode) {
+    return is_submarine(mav_type) ? sub_mode_name(custom_mode) : copter_mode_name(custom_mode);
+}
+
 std::string gps_fix_name(std::uint8_t fix_type) {
     switch (fix_type) {
     case GPS_FIX_TYPE_NO_GPS: return "NO GPS";

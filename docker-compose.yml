@@ -11,6 +11,21 @@ services:
       - "127.0.0.1:5763:5763"
     restart: unless-stopped
 
+  # Underwater vehicle (ArduSub) on the same ports, so run one simulator at a time:
+  # "docker compose up -d --build sitl-sub".
+  sitl-sub:
+    build:
+      context: ./sim
+      dockerfile: sub.Dockerfile
+    image: mavlink-gcs/ardupilot-sitl:sub-4.5
+    container_name: sitl-sub
+    profiles: ["sub"]
+    ports:
+      - "127.0.0.1:5760:5760"
+      - "127.0.0.1:5762:5762"
+      - "127.0.0.1:5763:5763"
+    restart: unless-stopped
+
   # C++ build/run environment. Not started by "up"; use "docker compose run --rm dev ...".
   dev:
     build:

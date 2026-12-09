@@ -326,3 +326,16 @@ TEST(MissionCompare, ChecksOnlyTheCommandForReturnToLaunch) {
     back[1].command = MAV_CMD_NAV_LAND;
     EXPECT_TRUE(gcs::mission::compare(sent, back).has_value());
 }
+
+TEST(MissionDiveSquare, HasHomeFourCornersAtDepthThenSurfaces) {
+    const auto items = gcs::mission::dive_square(-37.87, 144.95, 20, 5);
+    ASSERT_EQ(items.size(), 6U);
+    for (std::size_t i = 1; i <= 4; ++i) {
+        EXPECT_EQ(items[i].command, MAV_CMD_NAV_WAYPOINT);
+        EXPECT_EQ(items[i].alt_m, -5.0F);
+    }
+    EXPECT_EQ(items[5].command, MAV_CMD_NAV_LAND);
+    EXPECT_EQ(items[5].alt_m, 0.0F);
+    EXPECT_EQ(items[5].lat_e7, items[4].lat_e7);  // comes up under the last corner
+    EXPECT_EQ(items[5].lon_e7, items[4].lon_e7);
+}

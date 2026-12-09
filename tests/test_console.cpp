@@ -32,6 +32,7 @@ protected:
     std::vector<mavlink_command_long_t> commands;  // COMMAND_LONGs sent
     std::vector<mavlink_message_t> mission_msgs;   // mission protocol messages sent
     std::vector<std::string> lines;                // console output
+    std::uint8_t vehicle_type = MAV_TYPE_QUADROTOR;  // HEARTBEAT.type of the played vehicle
 
     gcs::Telemetry telemetry;
     gcs::CommandClient command_client{[this](const mavlink_command_long_t& c) {
@@ -69,7 +70,7 @@ protected:
 
     void vehicle_heartbeat(bool armed, std::uint32_t custom_mode) {
         mavlink_heartbeat_t hb{};
-        hb.type = MAV_TYPE_QUADROTOR;
+        hb.type = vehicle_type;
         hb.autopilot = MAV_AUTOPILOT_ARDUPILOTMEGA;
         hb.base_mode = static_cast<std::uint8_t>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED |
                                                  (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0));
@@ -392,4 +393,71 @@ TEST_F(ConsoleTest, MissionFlyWhenArmedSwitchesToAutoThenStarts) {
     ASSERT_EQ(commands.size(), 1U);
     EXPECT_EQ(mode_of(commands[0]), mode::kAuto);
     EXPECT_EQ(command_client.pending(), 2U);  // MISSION_START waits for AUTO to be accepted
+}
+
+// --- submarine (ArduSub) ---
+
+TEST_F(ConsoleTest, SubmarineStatusShowsItsModeAndDepth) {
+    vehicle_type = MAV_TYPE_SUBMARINE;
+    vehicle_heartbeat(false, gcs::sub_mode::kManual);
+    run("status");
+    EXPECT_TRUE(logged("MANUAL"));
+    EXPECT_TRUE(logged("depth"));
+}
+
+TEST_F(ConsoleTest, SubmarineRefusesCopterCommands) {
+    vehicle_type = MAV_TYPE_SUBMARINE;
+    vehicle_heartbeat(false, gcs::sub_mode::kManual);
+    run("takeoff 10");
+    run("land");
+    run("rtl");
+    EXPECT_TRUE(commands.empty());
+    EXPECT_TRUE(logged("this vehicle is a submarine"));
+}
+
+TEST_F(ConsoleTest, SurfaceSetsTheSubmarineSurfaceMode) {
+    vehicle_type = MAV_TYPE_SUBMARINE;
+    vehicle_heartbeat(true, mode::kGuided);
+    run("surface");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(mode_of(commands[0]), gcs::sub_mode::kSurface);
+    EXPECT_TRUE(logged("mode SURFACE"));
+}
+
+TEST_F(ConsoleTest, SurfaceIsNotSentToACopter) {
+    vehicle_heartbeat(true, mode::kGuided);
+    run("surface");
+    EXPECT_TRUE(commands.empty());
+}
+
+TEST_F(ConsoleTest, SubmarineModesAreSetByTheirOwnNames) {
+    vehicle_type = MAV_TYPE_SUBMARINE;
+    vehicle_heartbeat(false, mode::kGuided);
+    run("mode manual");
+    ASSERT_EQ(commands.size(), 1U);
+    EXPECT_EQ(mode_of(commands[0]), gcs::sub_mode::kManual);
+    run("mode loiter");  // copter only
+    EXPECT_EQ(commands.size(), 1U);
+}
+
+TEST_F(ConsoleTest, SubmarineMissionSquareIsADiveSquareEndingAtTheSurface) {
+    vehicle_type = MAV_TYPE_SUBMARINE;
+    vehicle_heartbeat(false, gcs::sub_mode::kManual);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("mission square");
+    const auto items = vehicle_accepts_upload();
+    ASSERT_EQ(items.size(), 6U);
+    EXPECT_EQ(+items[1].command, MAV_CMD_NAV_WAYPOINT);
+    EXPECT_EQ(+items[1].z, -5.0F);
+    EXPECT_EQ(+items[5].command, MAV_CMD_NAV_LAND);
+    EXPECT_EQ(+items[5].z, 0.0F);
+}
+
+TEST_F(ConsoleTest, SubmarineDepthIsChecked) {
+    vehicle_type = MAV_TYPE_SUBMARINE;
+    vehicle_heartbeat(false, gcs::sub_mode::kManual);
+    vehicle_gps(GPS_FIX_TYPE_3D_FIX);
+    run("mission square 20 60");
+    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(logged("depth 1-50 m"));
 }

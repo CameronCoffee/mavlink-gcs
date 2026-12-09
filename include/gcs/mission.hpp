@@ -32,6 +32,10 @@ MissionItem return_to_launch();
 // takeoff, the four corners, then return to launch.
 std::vector<MissionItem> square(double lat_deg, double lon_deg, float side_m, float alt_m);
 
+// The underwater square for ArduSub: home placeholder (item 0), the four corners at depth_m
+// below the surface, then surface at the last corner. No takeoff or return-to-launch items.
+std::vector<MissionItem> dive_square(double lat_deg, double lon_deg, float side_m, float depth_m);
+
 // Compares an uploaded mission with one read back from the vehicle. Item 0 is skipped
 // (ArduPilot replaces it with the actual home position) and INT/non-INT frames are treated
 // as equal. Returns a description of the first difference, or nullopt if they match.

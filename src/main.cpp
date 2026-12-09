@@ -4,7 +4,7 @@
 //   gcs [host] [port]        default: sitl 5760
 //
 // Commands: help, status, watch on|off, arm, disarm, mode <name>, takeoff [m], land, rtl,
-//           mission square [side] [alt], mission show, mission fly, quit
+//           surface, mission square [side] [alt or depth], mission show, mission fly, quit
 //
 // This file is the I/O shell: socket, keyboard thread and event loop. What each command does
 // is in gcs::Console (src/console.cpp), which is unit tested.

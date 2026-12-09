@@ -65,6 +65,18 @@ std::vector<MissionItem> square(double lat_deg, double lon_deg, float side_m, fl
     return items;
 }
 
+std::vector<MissionItem> dive_square(double lat_deg, double lon_deg, float side_m, float depth_m) {
+    // The same corners as square(), with depth as a negative altitude.
+    const auto level = square(lat_deg, lon_deg, side_m, -depth_m);
+    std::vector<MissionItem> items{level[0], level[2], level[3], level[4], level[5]};
+    // ArduSub treats NAV_LAND as "come up here": surface under the last corner.
+    MissionItem surface = level[5];
+    surface.command = MAV_CMD_NAV_LAND;
+    surface.alt_m = 0.0F;
+    items.push_back(surface);
+    return items;
+}
+
 std::optional<std::string> compare(const std::vector<MissionItem>& sent,
                                    const std::vector<MissionItem>& read_back) {
     if (sent.size() != read_back.size()) {

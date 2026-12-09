@@ -4,6 +4,9 @@
 // vehicle's pre-arm checks pass), flies it in AUTO, and checks that every mission item is reached
 // and the vehicle lands and disarms. Exit code 0 = pass.
 //
+// With a submarine (ArduSub) the square is driven underwater: it must reach depth, surface at the
+// end, and is then disarmed by this test (ArduSub stays armed after surfacing).
+//
 //   flight_test [host] [port] [timeout_s]      default: sitl 5760 300
 
 #include "gcs/command.hpp"
@@ -29,6 +32,9 @@ using namespace std::chrono_literals;
 
 constexpr float kSideM = 40.0F;
 constexpr float kAltM = 15.0F;
+constexpr float kDiveSideM = 20.0F;
+constexpr float kDepthM = 5.0F;
+constexpr float kDepthToleranceM = 1.0F;
 constexpr auto kArmRetryInterval = 3s;
 constexpr auto kArmDeadline = 150s;  // fresh SITL: the EKF needs ~40 s before arming is allowed
 
@@ -62,6 +68,9 @@ int main(int argc, char** argv) {
     std::set<int> reached;
     std::optional<Clock::time_point> disarmed_at;
     float max_alt = 0.0F;
+    float max_depth = 0.0F;
+    bool submarine = false;
+    bool disarm_sent = false;
     bool streams_requested = false;
     bool arm_in_flight = false;
     int arm_attempts = 0;
@@ -119,6 +128,7 @@ int main(int argc, char** argv) {
             log("reached mission item " + std::to_string(*s.mission_last_reached));
         }
         max_alt = std::max(max_alt, s.rel_alt_m);
+        max_depth = std::max(max_depth, -s.rel_alt_m);
 
         if (link_ok && target && !streams_requested) {
             const std::uint8_t comp = MAV_COMP_ID_AUTOPILOT1;
@@ -138,8 +148,12 @@ int main(int argc, char** argv) {
 
         case Stage::WaitingForGps:
             if (s.gps_fix_type >= GPS_FIX_TYPE_3D_FIX) {
-                mission = gcs::mission::square(s.lat_deg, s.lon_deg, kSideM, kAltM);
-                log("3D fix; uploading " + std::to_string(mission.size()) + "-item square mission");
+                submarine = gcs::is_submarine(s.mav_type);
+                mission = submarine
+                              ? gcs::mission::dive_square(s.lat_deg, s.lon_deg, kDiveSideM, kDepthM)
+                              : gcs::mission::square(s.lat_deg, s.lon_deg, kSideM, kAltM);
+                log("3D fix; uploading " + std::to_string(mission.size()) + "-item " +
+                    (submarine ? "dive square mission (submarine)" : "square mission"));
                 stage = Stage::Uploading;
                 mission_client.upload(*target, MAV_COMP_ID_AUTOPILOT1, mission,
                     [&, sys = *target](const gcs::MissionResult& r) {
@@ -229,10 +243,25 @@ int main(int argc, char** argv) {
             } else if (!disarmed_at) {
                 disarmed_at = Clock::now();  // the final MISSION_ITEM_REACHED can arrive just after disarm
             }
+            // A copter disarms itself after landing; a submarine is disarmed from here once it
+            // has finished the mission and is back at the surface.
+            if (submarine && all && s.armed && !disarm_sent && s.rel_alt_m > -kDepthToleranceM) {
+                disarm_sent = true;
+                log("surfaced; disarming");
+                command_client.submit(*target, MAV_COMP_ID_AUTOPILOT1, gcs::cmd::disarm(),
+                    [&](const gcs::CommandResult& r) {
+                        if (r.outcome != gcs::CommandOutcome::Accepted) {
+                            fail("disarm " + gcs::to_string(r.outcome));
+                        }
+                    },
+                    Clock::now());
+            }
             if (disarmed_at && (all || Clock::now() - *disarmed_at > 3s)) {
                 if (!all) {
                     fail("disarmed before reaching every mission item");
-                } else if (max_alt < kAltM * 0.9F) {
+                } else if (submarine && max_depth < kDepthM - kDepthToleranceM) {
+                    fail("never reached mission depth (max " + std::to_string(max_depth) + " m)");
+                } else if (!submarine && max_alt < kAltM * 0.9F) {
                     fail("never reached mission altitude (max " + std::to_string(max_alt) + " m)");
                 } else {
                     stage = Stage::Passed;
@@ -251,7 +280,11 @@ int main(int argc, char** argv) {
     std::printf("\n--------------------------------------------------\n");
     const auto items_reached = std::count_if(reached.begin(), reached.end(), [](int i) { return i >= 1; });
     std::printf(" items reached : %td of %zu\n", items_reached, mission.empty() ? 0 : mission.size() - 1);
-    std::printf(" max altitude  : %.1f m\n", max_alt);
+    if (submarine) {
+        std::printf(" max depth     : %.1f m\n", max_depth);
+    } else {
+        std::printf(" max altitude  : %.1f m\n", max_alt);
+    }
     std::printf(" arm attempts  : %d\n", arm_attempts);
     std::printf(" parse errors  : %u\n", link.parse_errors());
     std::printf(" elapsed       : %.1f s\n", elapsed);

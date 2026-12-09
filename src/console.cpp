@@ -15,12 +15,14 @@ const char* const kHelp =
     "  status            print vehicle status now\n"
     "  watch on|off      print status every second (default on)\n"
     "  arm | disarm      arm or disarm the motors\n"
-    "  mode <name>       set flight mode (guided, loiter, alt_hold, land, rtl, ...)\n"
-    "  takeoff [m]       GUIDED + arm if needed, then take off (default 10 m)\n"
-    "  land | rtl        land here / return to launch\n"
+    "  mode <name>       set mode (copter: guided, loiter, rtl, ...; sub: manual, alt_hold, ...)\n"
+    "  takeoff [m]       copter: GUIDED + arm if needed, then take off (default 10 m)\n"
+    "  land | rtl        copter: land here / return to launch\n"
+    "  surface           sub: come up to the surface\n"
     "  mission square [side m] [alt m]\n"
     "                    upload a square around the vehicle (default 40 m, 15 m), then read it\n"
     "                    back and verify it\n"
+    "                    sub: [side m] [depth m], a dive square then surface (default 20 m, 5 m)\n"
     "  mission show      download and list the vehicle's mission\n"
     "  mission fly       GUIDED + arm if needed, then AUTO and start the mission\n"
     "  quit";
@@ -49,15 +51,16 @@ std::string gps_text(const VehicleState& s) {
 }  // namespace
 
 std::string status_line(const VehicleState& s) {
-    const std::string mode = copter_mode_name(s.custom_mode);
+    const bool sub = is_submarine(s.mav_type);
+    const std::string mode = mode_name(s.mav_type, s.custom_mode);
     const std::string battery = battery_text(s);
     const std::string gps = gps_text(s);
     char line[320];
     std::snprintf(line, sizeof line,
-                  "sys %u  %-9s %-8s pos %.6f,%.6f  alt %5.1f m  hdg %3d  gs %4.1f m/s  "
+                  "sys %u  %-9s %-8s pos %.6f,%.6f  %s %5.1f m  hdg %3d  gs %4.1f m/s  "
                   "climb %+4.1f  att r%+5.1f p%+5.1f  batt %s  gps %s",
                   s.system_id, mode.c_str(), s.armed ? "ARMED" : "disarmed", s.lat_deg, s.lon_deg,
-                  s.rel_alt_m, s.heading_deg, s.groundspeed_mps, s.climb_mps, s.roll_deg,
+                  sub ? "depth" : "alt", sub ? -s.rel_alt_m : s.rel_alt_m, s.heading_deg, s.groundspeed_mps, s.climb_mps, s.roll_deg,
                   s.pitch_deg, battery.c_str(), gps.c_str());
     std::string text = line;
     if (s.custom_mode == copter_mode::kAuto && s.mission_current) {
@@ -98,11 +101,20 @@ void Console::execute(const std::string& line) {
     } else if (verb == "mode") {
         std::string name;
         in >> name;
-        if (const auto mode = copter_mode_from_name(name)) {
-            submit({cmd::set_mode(*mode)});
+        if (const auto mode = mode_from_name(s.mav_type, name)) {
+            submit({cmd::set_mode(*mode, s.mav_type)});
         } else {
             log_("unknown mode '" + name + "'");
         }
+    } else if ((verb == "takeoff" || verb == "land" || verb == "rtl") && is_submarine(s.mav_type)) {
+        // Refused here, not left to the vehicle: mode 9 is LAND on a copter but SURFACE on a sub.
+        log_(verb + " is a copter command; this vehicle is a submarine (use surface)");
+    } else if (verb == "surface") {
+        if (!is_submarine(s.mav_type)) {
+            log_("surface is a submarine command");
+            return;
+        }
+        submit({cmd::set_mode(sub_mode::kSurface, s.mav_type)});
     } else if (verb == "takeoff") {
         float altitude = 10.0F;
         in >> altitude;
@@ -137,11 +149,15 @@ void Console::mission(std::istream& args) {
         return;
     }
     if (sub == "square") {
-        float side = 40.0F;
-        float altitude = 15.0F;
+        const bool diving = is_submarine(telemetry_.state().mav_type);
+        float side = diving ? 20.0F : 40.0F;
+        float altitude = diving ? 5.0F : 15.0F;  // depth for a submarine
         args >> side >> altitude;
-        if (side < 5.0F || side > 500.0F || altitude < 5.0F || altitude > 100.0F) {
-            log_("side must be 5-500 m and altitude 5-100 m");
+        const float min_altitude = diving ? 1.0F : 5.0F;
+        const float max_altitude = diving ? 50.0F : 100.0F;
+        if (side < 5.0F || side > 500.0F || altitude < min_altitude || altitude > max_altitude) {
+            log_(diving ? "side must be 5-500 m and depth 1-50 m"
+                        : "side must be 5-500 m and altitude 5-100 m");
             return;
         }
         if (telemetry_.state().gps_fix_type < GPS_FIX_TYPE_3D_FIX) {
@@ -160,10 +176,12 @@ void Console::mission(std::istream& args) {
 
 void Console::upload_square(std::uint8_t target, float side_m, float alt_m) {
     const auto& s = telemetry_.state();
-    auto items = mission::square(s.lat_deg, s.lon_deg, side_m, alt_m);
+    const bool diving = is_submarine(s.mav_type);
+    auto items = diving ? mission::dive_square(s.lat_deg, s.lon_deg, side_m, alt_m)
+                        : mission::square(s.lat_deg, s.lon_deg, side_m, alt_m);
     log_("uploading square mission: " + std::to_string(items.size()) + " items, " +
          std::to_string(static_cast<int>(side_m)) + " m side, " +
-         std::to_string(static_cast<int>(alt_m)) + " m altitude");
+         std::to_string(static_cast<int>(alt_m)) + (diving ? " m depth" : " m altitude"));
     mission_client_.upload(target, MAV_COMP_ID_AUTOPILOT1, items,
         [this, target, items](const MissionResult& r) {
             log_("mission upload: " + to_string(r));

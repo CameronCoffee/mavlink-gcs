@@ -2,10 +2,12 @@
 
 [![CI](https://github.com/CameronCoffee/mavlink-gcs/actions/workflows/ci.yml/badge.svg)](https://github.com/CameronCoffee/mavlink-gcs/actions/workflows/ci.yml)
 
-A C++20 ground control station that talks [MAVLink](https://mavlink.io) to a drone autopilot:
+A C++20 ground control station that talks [MAVLink](https://mavlink.io) to a drone or underwater
+vehicle autopilot:
 live telemetry, link monitoring, commands with acknowledgement, and mission upload with read-back
 verification. Developed and tested against the real ArduCopter autopilot running in simulation
-(ArduPilot SITL), with an end-to-end flight test in CI.
+(ArduPilot SITL), with an end-to-end flight test in CI. It also runs the underwater autopilot,
+ArduSub, with an end-to-end dive test ([step 6](#step-6-underwater-vehicle-ardusub)).
 
 ```
 [  10.0 s] 3D fix; uploading 7-item square mission
@@ -30,10 +32,11 @@ verification. Developed and tested against the real ArduCopter autopilot running
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
-- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 89 GoogleTest /
+- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 98 GoogleTest /
   gMock tests check timing to the millisecond without sleeping
 - **CI:** every push builds, runs the unit tests, then starts ArduPilot SITL in Docker and flies a
-  full mission headless, failing the build if any step doesn't happen
+  full mission headless, then does the same underwater with ArduSub, failing the build if any step
+  doesn't happen
 
 ## Quick start
 
@@ -279,20 +282,20 @@ registers each test with CTest individually.
 docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /build --output-on-failure"
 ```
 
-89 tests, all passing:
+98 tests, all passing:
 
 | Suite | Tests | Style |
 |-------|-------|-------|
-| `Telemetry` | 9 | plain `TEST`: decoding, unit conversion, link timeout boundary, lock-on, mission progress |
+| `Telemetry` | 10 | plain `TEST`: decoding, unit conversion, link timeout boundary, lock-on, mission progress, mode names by vehicle type |
 | `MavlinkLink` | 8 | `MockTransport` (gMock): reads scripted with actions, writes captured; `Times(0)` / `WillOnce` check exactly what goes on the wire; each link owns its parser state, and `reset_parser()` drops a half message |
 | `CommandClientTest` | 15 | `TEST_F` fixture with a fake clock: resend at 1500 ms not 1499, IN_PROGRESS, ordering, sequences (a failed or timed-out step cancels only the rest of its own sequence), `cancel_all()` |
 | `CommandResultMapping` | 4 | `TEST_P`, one case per `MAV_RESULT` |
 | `CommandClientSender` | 1 | `MockFunction` as the send function: a failed send is retried |
 | `CommandBuilders` | 2 | command parameters and mode names |
 | `MissionClientTest` | 12 | `TEST_F` fixture that plays the vehicle side of the mission protocol |
-| `MissionSquare`, `MissionCompare` | 3 | mission geometry and read-back comparison rules |
+| `MissionSquare`, `MissionDiveSquare`, `MissionCompare` | 4 | mission geometry and read-back comparison rules |
 | `Plans` | 9 | plain `TEST` on stateless functions: which steps each vehicle state needs |
-| `ConsoleTest` | 26 | `TEST_F` wiring `Console` to the real `Telemetry` and clients with captured sends, a fake clock and captured output; the test plays the vehicle (link loss, a denied mode change cancelling a takeoff, a full upload → read-back → verify, a mismatch) |
+| `ConsoleTest` | 33 | `TEST_F` wiring `Console` to the real `Telemetry` and clients with captured sends, a fake clock and captured output; the test plays the vehicle (link loss, a denied mode change cancelling a takeoff, a full upload → read-back → verify, a mismatch, and the submarine commands) |
 
 Conventions:
 
@@ -315,15 +318,46 @@ Conventions:
 
 The final `MISSION_ITEM_REACHED` can arrive just after the disarm, so the check allows 3 s of grace.
 
-`.github/workflows/ci.yml` runs two jobs on Ubuntu 24.04:
+`.github/workflows/ci.yml` runs three jobs on Ubuntu 24.04:
 
 - **Build and unit tests:** CMake + Ninja, `ctest`
 - **End-to-end flight in ArduPilot SITL:** builds the SITL image (cached between runs), starts it,
   builds and runs `flight_test`, and prints the SITL log on failure
+- **End-to-end dive in ArduSub SITL:** the same with the underwater simulator
 
 Verified locally against a freshly created SITL container: PASS in 131 s (12 arm attempts while
 the EKF converged, 6 of 6 items reached, max altitude 15.1 m, 0 parse errors). Also built on
 Ubuntu 24.04 / GCC 13 (the CI runner's toolchain): no warnings, 45/45 tests pass.
+
+## Step 6: underwater vehicle (ArduSub)
+
+The same ground station drives ArduPilot's submarine firmware, ArduSub, against its simulated
+six-thruster vehicle (`sim/sub.Dockerfile`, Port Phillip, Melbourne). It uses the same ports as the
+copter, so run one simulator at a time.
+
+```
+docker compose down
+docker compose up -d --build sitl-sub                   # first build takes several minutes
+docker compose run --rm dev /build/gcs sitl-sub 5760
+> mission square 20 5      # 20 m square, 5 m deep, then surface; verified by read-back
+> mission fly
+> surface                  # at any time
+docker compose run --rm dev /build/flight_test sitl-sub 5760   # the CI dive test
+```
+
+What changes for a submarine, chosen from the `HEARTBEAT` vehicle type:
+
+- **Mode names:** ArduSub has its own list, and the same number can mean something else
+  (9 is `LAND` on a copter, `SURFACE` on a sub)
+- **Fail-safe:** `takeoff`, `land` and `rtl` are refused by the ground station rather than sent
+- **Depth:** the status line shows depth (negative relative altitude)
+- **Mission:** four waypoints at depth, then a `NAV_LAND` item, which ArduSub treats as "surface";
+  there is no takeoff or return-to-launch
+- **Disarm:** ArduSub stays armed after surfacing, so the dive test disarms it
+
+Verified against SITL: 5 of 5 mission items reached, maximum depth 5.2 m, surfaced and disarmed,
+0 parse errors, in 156 s. The simulator provides GPS underwater, which a real vehicle would not
+have, so real underwater navigation is out of scope here.
 
 ## License
 

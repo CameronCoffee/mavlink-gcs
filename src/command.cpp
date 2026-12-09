@@ -21,11 +21,11 @@ Command takeoff(float altitude_m) {
             "takeoff to " + std::to_string(static_cast<int>(altitude_m)) + " m"};
 }
 
-Command set_mode(std::uint32_t custom_mode) {
+Command set_mode(std::uint32_t custom_mode, std::uint8_t mav_type) {
     return {MAV_CMD_DO_SET_MODE,
             {static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), static_cast<float>(custom_mode),
              0, 0, 0, 0, 0},
-            "mode " + copter_mode_name(custom_mode)};
+            "mode " + mode_name(mav_type, custom_mode)};
 }
 
 Command mission_start() {
@@ -35,16 +35,20 @@ Command mission_start() {
 
 }  // namespace cmd
 
-std::optional<std::uint32_t> copter_mode_from_name(std::string_view name) {
+std::optional<std::uint32_t> mode_from_name(std::uint8_t mav_type, std::string_view name) {
     std::string upper(name);
     std::transform(upper.begin(), upper.end(), upper.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
     for (std::uint32_t mode = 0; mode <= 30; ++mode) {
-        if (copter_mode_name(mode) == upper) {
+        if (mode_name(mav_type, mode) == upper) {
             return mode;
         }
     }
     return std::nullopt;
+}
+
+std::optional<std::uint32_t> copter_mode_from_name(std::string_view name) {
+    return mode_from_name(MAV_TYPE_QUADROTOR, name);
 }
 
 std::string to_string(CommandOutcome outcome) {

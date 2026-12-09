@@ -63,3 +63,43 @@ jobs:
       - name: Stop SITL
         if: always()
         run: docker compose down
+
+  sitl-dive:
+    name: End-to-end dive in ArduSub SITL
+    runs-on: ubuntu-24.04
+    needs: unit-tests
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build ArduSub SITL image
+        uses: docker/build-push-action@v6
+        with:
+          context: sim
+          file: sim/sub.Dockerfile
+          load: true
+          tags: mavlink-gcs/ardupilot-sitl:sub-4.5
+          cache-from: type=gha,scope=sitl-sub
+          cache-to: type=gha,mode=max,scope=sitl-sub
+
+      - name: Start SITL
+        run: docker compose up -d --no-build sitl-sub
+
+      - name: Build flight test
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --target flight_test
+
+      - name: Dive a square mission
+        run: ./build/flight_test 127.0.0.1 5760 300
+
+      - name: SITL log
+        if: failure()
+        run: docker logs sitl-sub
+
+      - name: Stop SITL
+        if: always()
+        run: docker compose --profile sub down

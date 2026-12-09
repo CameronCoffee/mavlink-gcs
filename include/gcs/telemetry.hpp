@@ -89,8 +89,23 @@ inline constexpr std::uint32_t kRtl = 6;
 inline constexpr std::uint32_t kLand = 9;
 }  // namespace copter_mode
 
+// ArduSub custom_mode numbers that mean something different from ArduCopter's.
+namespace sub_mode {
+inline constexpr std::uint32_t kSurface = 9;  // ArduCopter uses 9 for LAND
+inline constexpr std::uint32_t kManual = 19;
+}  // namespace sub_mode
+
+// True for an underwater vehicle (HEARTBEAT.type).
+inline bool is_submarine(std::uint8_t mav_type) { return mav_type == MAV_TYPE_SUBMARINE; }
+
 // ArduCopter flight mode name for HEARTBEAT.custom_mode.
 std::string copter_mode_name(std::uint32_t custom_mode);
+
+// ArduSub mode name for HEARTBEAT.custom_mode.
+std::string sub_mode_name(std::uint32_t custom_mode);
+
+// Mode name for the kind of vehicle: ArduSub's for a submarine, otherwise ArduCopter's.
+std::string mode_name(std::uint8_t mav_type, std::uint32_t custom_mode);
 
 // GPS_FIX_TYPE as short text ("NO FIX", "2D", "3D", "RTK"...).
 std::string gps_fix_name(std::uint8_t fix_type);
