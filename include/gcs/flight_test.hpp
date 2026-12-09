@@ -1,10 +1,12 @@
 #pragma once
 
+#include "gcs/vehicle.hpp"
 #include "gcs/vehicle_session.hpp"
 
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -16,8 +18,8 @@ namespace gcs {
 // (retrying until the pre-arm checks pass), run it in AUTO, and check that every item is reached
 // and the vehicle ends up disarmed.
 //
-// A copter lands and disarms itself. A submarine (ArduSub) drives the square underwater: it must
-// reach depth, surface at the end, and is then disarmed from here.
+// How the square is built, when to disarm and how high or deep it must get depend on the kind of
+// vehicle (see Vehicle).
 //
 // Call step() until it returns something other than Running. The clock is injected.
 class FlightTest {
@@ -28,25 +30,19 @@ public:
     enum class Result { Running, Passed, Failed };
 
     struct Summary {
-        bool submarine = false;
+        std::string height_word = "altitude";  // or "depth"
         int items_reached = 0;
         std::size_t items_total = 0;
-        float max_alt_m = 0.0F;
-        float max_depth_m = 0.0F;
+        float max_height_m = 0.0F;
         int arm_attempts = 0;
         std::string failure;  // why it failed
     };
 
-    static constexpr float kSideM = 40.0F;
-    static constexpr float kAltM = 15.0F;
-    static constexpr float kDiveSideM = 20.0F;
-    static constexpr float kDepthM = 5.0F;
-    static constexpr float kDepthToleranceM = 1.0F;
-
     // The telemetry the test judges the vehicle by.
     static std::vector<StreamRequest> streams();
 
-    FlightTest(VehicleSession& session, std::string address, std::chrono::seconds timeout, Log log,
+    FlightTest(VehicleSession& session, std::string address, std::chrono::seconds timeout,
+               VehicleFactoryGenerator& vehicles, Log log,
                VehicleSession::Now now = Clock::now);
 
     // The callbacks given to the clients capture this object, so it must not be copied.
@@ -70,11 +66,12 @@ private:
     void arm_until_ready();
     void start_mission();
     void check_progress();
-    void disarm_submarine();
+    void disarm(const std::string& why);
     void fail(const std::string& why);
     Result result() const;
 
     VehicleSession& session_;
+    VehicleFactoryGenerator& vehicles_;
     std::string address_;
     std::chrono::seconds timeout_;
     Log log_;
@@ -86,9 +83,8 @@ private:
     std::vector<MissionItem> mission_;
     std::set<int> reached_;
     std::optional<Clock::time_point> disarmed_at_;
-    float max_alt_ = 0.0F;
-    float max_depth_ = 0.0F;
-    bool submarine_ = false;
+    std::shared_ptr<const Vehicle> vehicle_;  // created when the mission is built
+    float max_height_ = 0.0F;
     bool disarm_sent_ = false;
     bool arm_in_flight_ = false;
     bool retry_later_ = false;

@@ -1,6 +1,7 @@
 #include "gcs/console.hpp"
 
 #include "gcs/plans.hpp"
+#include "gcs/vehicle.hpp"
 
 #include <cstdio>
 #include <sstream>
@@ -50,9 +51,8 @@ std::string gps_text(const VehicleState& s) {
 
 }  // namespace
 
-std::string status_line(const VehicleState& s) {
-    const bool sub = is_submarine(s.mav_type);
-    const std::string mode = mode_name(s.mav_type, s.custom_mode);
+std::string status_line(const VehicleState& s, const Vehicle& vehicle) {
+    const std::string mode = vehicle.mode_name(s.custom_mode);
     const std::string battery = battery_text(s);
     const std::string gps = gps_text(s);
     char line[320];
@@ -60,10 +60,10 @@ std::string status_line(const VehicleState& s) {
                   "sys %u  %-9s %-8s pos %.6f,%.6f  %s %5.1f m  hdg %3d  gs %4.1f m/s  "
                   "climb %+4.1f  att r%+5.1f p%+5.1f  batt %s  gps %s",
                   s.system_id, mode.c_str(), s.armed ? "ARMED" : "disarmed", s.lat_deg, s.lon_deg,
-                  sub ? "depth" : "alt", sub ? -s.rel_alt_m : s.rel_alt_m, s.heading_deg, s.groundspeed_mps, s.climb_mps, s.roll_deg,
-                  s.pitch_deg, battery.c_str(), gps.c_str());
+                  vehicle.height_label(), vehicle.height(s.rel_alt_m), s.heading_deg,
+                  s.groundspeed_mps, s.climb_mps, s.roll_deg, s.pitch_deg, battery.c_str(), gps.c_str());
     std::string text = line;
-    if (s.custom_mode == copter_mode::kAuto && s.mission_current) {
+    if (s.custom_mode == ardupilot_mode::kAuto && s.mission_current) {
         text += "  wp " + std::to_string(*s.mission_current) +
                 (s.mission_total ? "/" + std::to_string(*s.mission_total - 1) : "");
     }
@@ -71,11 +71,17 @@ std::string status_line(const VehicleState& s) {
 }
 
 Console::Console(const Telemetry& telemetry, CommandClient& command_client,
-                 MissionClient& mission_client, Log log, Now now)
+                 MissionClient& mission_client, VehicleFactoryGenerator& vehicles, Log log, Now now)
     : telemetry_(telemetry), command_client_(command_client), mission_client_(mission_client),
+      vehicles_(vehicles),
       log_(std::move(log)), now_(std::move(now)) {}
 
 const char* Console::help() { return kHelp; }
+
+std::string Console::status() const {
+    const auto& s = telemetry_.state();
+    return status_line(s, *vehicles_.factory_for(s.mav_type)->make());
+}
 
 void Console::execute(const std::string& line) {
     std::istringstream in(line);
@@ -88,7 +94,7 @@ void Console::execute(const std::string& line) {
     if (verb == "help") {
         log_(kHelp);
     } else if (verb == "status") {
-        log_(telemetry_.link_ok(now_()) ? status_line(s) : "no vehicle link");
+        log_(telemetry_.link_ok(now_()) ? status() : "no vehicle link");
     } else if (verb == "watch") {
         std::string arg;
         in >> arg;
@@ -101,34 +107,21 @@ void Console::execute(const std::string& line) {
     } else if (verb == "mode") {
         std::string name;
         in >> name;
-        if (const auto mode = mode_from_name(s.mav_type, name)) {
-            submit({cmd::set_mode(*mode, s.mav_type)});
+        const auto vehicle = vehicles_.factory_for(s.mav_type)->make();
+        if (const auto mode = vehicle->mode_from_name(name)) {
+            submit({vehicle->set_mode(*mode)});
         } else {
             log_("unknown mode '" + name + "'");
         }
-    } else if ((verb == "takeoff" || verb == "land" || verb == "rtl") && is_submarine(s.mav_type)) {
-        // Refused here, not left to the vehicle: mode 9 is LAND on a copter but SURFACE on a sub.
-        log_(verb + " is a copter command; this vehicle is a submarine (use surface)");
-    } else if (verb == "surface") {
-        if (!is_submarine(s.mav_type)) {
-            log_("surface is a submarine command");
-            return;
+    } else if (verb == "takeoff" || verb == "land" || verb == "rtl" || verb == "surface") {
+        auto plan = vehicles_.factory_for(s.mav_type)->make()->command(verb, in, s);
+        if (plan.refusal.empty()) {
+            submit(std::move(plan.steps));
+        } else {
+            log_(plan.refusal);
         }
-        submit({cmd::set_mode(sub_mode::kSurface, s.mav_type)});
-    } else if (verb == "takeoff") {
-        float altitude = 10.0F;
-        in >> altitude;
-        if (altitude < 1.0F || altitude > 100.0F) {
-            log_("takeoff altitude must be 1-100 m");
-            return;
-        }
-        submit(plan::takeoff(s, altitude));
     } else if (verb == "mission") {
         mission(in);
-    } else if (verb == "land") {
-        submit({cmd::set_mode(copter_mode::kLand)});
-    } else if (verb == "rtl") {
-        submit({cmd::set_mode(copter_mode::kRtl)});
     } else if (verb == "quit" || verb == "exit") {
         quit_ = true;
     } else {
@@ -149,22 +142,23 @@ void Console::mission(std::istream& args) {
         return;
     }
     if (sub == "square") {
-        const bool diving = is_submarine(telemetry_.state().mav_type);
-        float side = diving ? 20.0F : 40.0F;
-        float altitude = diving ? 5.0F : 15.0F;  // depth for a submarine
-        args >> side >> altitude;
-        const float min_altitude = diving ? 1.0F : 5.0F;
-        const float max_altitude = diving ? 50.0F : 100.0F;
-        if (side < 5.0F || side > 500.0F || altitude < min_altitude || altitude > max_altitude) {
-            log_(diving ? "side must be 5-500 m and depth 1-50 m"
-                        : "side must be 5-500 m and altitude 5-100 m");
+        const SquareSpec spec =
+            vehicles_.factory_for(telemetry_.state().mav_type)->make()->square_spec();
+        float side = spec.side_m;
+        float height = spec.height_m;
+        args >> side >> height;
+        if (side < 5.0F || side > 500.0F || height < spec.min_height_m ||
+            height > spec.max_height_m) {
+            log_("side must be 5-500 m and " + std::string(spec.height_word) + " " +
+                 std::to_string(static_cast<int>(spec.min_height_m)) + "-" +
+                 std::to_string(static_cast<int>(spec.max_height_m)) + " m");
             return;
         }
         if (telemetry_.state().gps_fix_type < GPS_FIX_TYPE_3D_FIX) {
             log_("no 3D GPS fix: can't place a mission around the vehicle");
             return;
         }
-        upload_square(*target, side, altitude);
+        upload_square(*target, side, height);
     } else if (sub == "show") {
         show_mission(*target);
     } else if (sub == "fly") {
@@ -174,14 +168,13 @@ void Console::mission(std::istream& args) {
     }
 }
 
-void Console::upload_square(std::uint8_t target, float side_m, float alt_m) {
+void Console::upload_square(std::uint8_t target, float side_m, float height_m) {
     const auto& s = telemetry_.state();
-    const bool diving = is_submarine(s.mav_type);
-    auto items = diving ? mission::dive_square(s.lat_deg, s.lon_deg, side_m, alt_m)
-                        : mission::square(s.lat_deg, s.lon_deg, side_m, alt_m);
+    const auto vehicle = vehicles_.factory_for(s.mav_type)->make();
+    auto items = vehicle->square(s.lat_deg, s.lon_deg, side_m, height_m);
     log_("uploading square mission: " + std::to_string(items.size()) + " items, " +
          std::to_string(static_cast<int>(side_m)) + " m side, " +
-         std::to_string(static_cast<int>(alt_m)) + (diving ? " m depth" : " m altitude"));
+         std::to_string(static_cast<int>(height_m)) + " m " + vehicle->square_spec().height_word);
     mission_client_.upload(target, MAV_COMP_ID_AUTOPILOT1, items,
         [this, target, items](const MissionResult& r) {
             log_("mission upload: " + to_string(r));

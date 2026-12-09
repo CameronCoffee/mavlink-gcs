@@ -16,26 +16,23 @@ namespace {
 
 using Clock = gcs::FlightTest::Clock;
 
-const Clock::time_point g_start = Clock::now();
+double seconds_since(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
 
-double seconds_since_start() { return std::chrono::duration<double>(Clock::now() - g_start).count(); }
-
-void print_line(const std::string& text) {
-    std::printf("[%6.1f s] %s\n", seconds_since_start(), text.c_str());
+void print_line(double elapsed_s, const std::string& text) {
+    std::printf("[%6.1f s] %s\n", elapsed_s, text.c_str());
     std::fflush(stdout);
 }
 
-void print_summary(const gcs::FlightTest::Summary& s, std::uint32_t parse_errors, bool passed) {
+void print_summary(const gcs::FlightTest::Summary& s, std::uint32_t parse_errors, double elapsed_s,
+                   bool passed) {
     std::printf("\n--------------------------------------------------\n");
     std::printf(" items reached : %d of %zu\n", s.items_reached, s.items_total);
-    if (s.submarine) {
-        std::printf(" max depth     : %.1f m\n", s.max_depth_m);
-    } else {
-        std::printf(" max altitude  : %.1f m\n", s.max_alt_m);
-    }
+    std::printf(" max %-10s: %.1f m\n", s.height_word.c_str(), s.max_height_m);
     std::printf(" arm attempts  : %d\n", s.arm_attempts);
     std::printf(" parse errors  : %u\n", parse_errors);
-    std::printf(" elapsed       : %.1f s\n", seconds_since_start());
+    std::printf(" elapsed       : %.1f s\n", elapsed_s);
     if (passed) {
         std::printf(" RESULT        : PASS\n");
     } else {
@@ -50,9 +47,12 @@ int main(int argc, char** argv) {
     const auto port = static_cast<std::uint16_t>(argc > 2 ? std::stoi(argv[2]) : 5760);
     const auto timeout = std::chrono::seconds(argc > 3 ? std::stoi(argv[3]) : 300);
 
+    const auto start = Clock::now();
+    const auto log = [start](const std::string& text) { print_line(seconds_since(start), text); };
     gcs::TcpTransport tcp(host, port);
     gcs::VehicleSession session(tcp, gcs::FlightTest::streams());
-    gcs::FlightTest test(session, host + ":" + std::to_string(port), timeout, print_line);
+    gcs::VehicleFactoryGenerator vehicles;
+    gcs::FlightTest test(session, host + ":" + std::to_string(port), timeout, vehicles, log);
 
     auto result = gcs::FlightTest::Result::Running;
     while (result == gcs::FlightTest::Result::Running) {
@@ -63,6 +63,6 @@ int main(int argc, char** argv) {
     }
 
     const bool passed = result == gcs::FlightTest::Result::Passed;
-    print_summary(test.summary(), session.parse_errors(), passed);
+    print_summary(test.summary(), session.parse_errors(), seconds_since(start), passed);
     return passed ? 0 : 1;
 }

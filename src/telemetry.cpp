@@ -127,48 +127,6 @@ void Telemetry::on_heartbeat(const mavlink_message_t& msg, Clock::time_point now
     state_.armed = (hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
 }
 
-std::string copter_mode_name(std::uint32_t custom_mode) {
-    switch (custom_mode) {
-    case 0: return "STABILIZE";
-    case 1: return "ACRO";
-    case 2: return "ALT_HOLD";
-    case 3: return "AUTO";
-    case 4: return "GUIDED";
-    case 5: return "LOITER";
-    case 6: return "RTL";
-    case 7: return "CIRCLE";
-    case 9: return "LAND";
-    case 11: return "DRIFT";
-    case 13: return "SPORT";
-    case 14: return "FLIP";
-    case 15: return "AUTOTUNE";
-    case 16: return "POSHOLD";
-    case 17: return "BRAKE";
-    case 18: return "THROW";
-    case 21: return "SMART_RTL";
-    default: return "MODE(" + std::to_string(custom_mode) + ")";
-    }
-}
-
-std::string sub_mode_name(std::uint32_t custom_mode) {
-    switch (custom_mode) {
-    case 0: return "STABILIZE";
-    case 1: return "ACRO";
-    case 2: return "ALT_HOLD";  // depth hold
-    case 3: return "AUTO";
-    case 4: return "GUIDED";
-    case 7: return "CIRCLE";
-    case 9: return "SURFACE";
-    case 16: return "POSHOLD";
-    case 19: return "MANUAL";
-    default: return "MODE(" + std::to_string(custom_mode) + ")";
-    }
-}
-
-std::string mode_name(std::uint8_t mav_type, std::uint32_t custom_mode) {
-    return is_submarine(mav_type) ? sub_mode_name(custom_mode) : copter_mode_name(custom_mode);
-}
-
 std::string gps_fix_name(std::uint8_t fix_type) {
     switch (fix_type) {
     case GPS_FIX_TYPE_NO_GPS: return "NO GPS";

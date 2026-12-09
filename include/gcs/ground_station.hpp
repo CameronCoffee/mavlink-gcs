@@ -20,7 +20,8 @@ public:
     // The telemetry the status line shows.
     static std::vector<StreamRequest> streams();
 
-    GroundStation(VehicleSession& session, std::string address, Console::Log log,
+    GroundStation(VehicleSession& session, std::string address, VehicleFactoryGenerator& vehicles,
+                  Console::Log log,
                   VehicleSession::Now now = Clock::now);
 
     // One pass of the event loop. False if the connection couldn't be opened: wait before retrying.

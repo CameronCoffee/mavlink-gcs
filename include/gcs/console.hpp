@@ -3,6 +3,7 @@
 #include "gcs/command.hpp"
 #include "gcs/mission.hpp"
 #include "gcs/telemetry.hpp"
+#include "gcs/vehicle.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -14,7 +15,7 @@
 namespace gcs {
 
 // One-line vehicle status: mode, armed, position, altitude, speeds, battery, GPS, waypoint.
-std::string status_line(const VehicleState& s);
+std::string status_line(const VehicleState& s, const Vehicle& vehicle);
 
 // The ground station's typed commands: parses a line, checks it against the vehicle state,
 // and sends it through the command and mission clients.
@@ -29,7 +30,7 @@ public:
     using Now = std::function<Clock::time_point()>;
 
     Console(const Telemetry& telemetry, CommandClient& command_client, MissionClient& mission_client,
-            Log log, Now now = Clock::now);
+            VehicleFactoryGenerator& vehicles, Log log, Now now = Clock::now);
 
     // The callbacks given to the clients capture this object, so it must not be copied.
     Console(const Console&) = delete;
@@ -42,11 +43,14 @@ public:
     bool watch() const { return watch_; }  // print the status line every second
     bool quit_requested() const { return quit_; }
 
+    // The status line for the vehicle as it is now.
+    std::string status() const;
+
     static const char* help();
 
 private:
     void mission(std::istream& args);
-    void upload_square(std::uint8_t target, float side_m, float alt_m);
+    void upload_square(std::uint8_t target, float side_m, float height_m);
     void show_mission(std::uint8_t target);
     void submit(std::vector<Command> steps);
     void report(const CommandResult& result) const;
@@ -54,6 +58,7 @@ private:
     const Telemetry& telemetry_;
     CommandClient& command_client_;
     MissionClient& mission_client_;
+    VehicleFactoryGenerator& vehicles_;
     Log log_;
     Now now_;
     bool watch_ = true;

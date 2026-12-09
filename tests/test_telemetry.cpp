@@ -1,4 +1,6 @@
 #include "gcs/telemetry.hpp"
+#include "gcs/copter.hpp"
+#include "gcs/submarine.hpp"
 
 #include <gtest/gtest.h>
 
@@ -50,12 +52,12 @@ TEST(Telemetry, HeartbeatSetsIdentityFlightModeAndArmedState) {
     ASSERT_EQ(t.target_system(), kVehicle);
     EXPECT_TRUE(t.state().armed);
     EXPECT_EQ(t.state().custom_mode, 4U);
-    EXPECT_EQ(gcs::copter_mode_name(t.state().custom_mode), "GUIDED");
+    EXPECT_EQ(gcs::Copter{}.mode_name(t.state().custom_mode), "GUIDED");
     EXPECT_EQ(t.state().mav_type, MAV_TYPE_QUADROTOR);
 
     t.handle(heartbeat(kVehicle, false, 9 /* LAND */), now + 1s);
     EXPECT_FALSE(t.state().armed);
-    EXPECT_EQ(gcs::copter_mode_name(t.state().custom_mode), "LAND");
+    EXPECT_EQ(gcs::Copter{}.mode_name(t.state().custom_mode), "LAND");
 }
 
 TEST(Telemetry, LinkIsLostWhenHeartbeatsStopForLongerThanTheTimeout) {
@@ -161,12 +163,12 @@ TEST(Telemetry, MissionProgressCurrentItemTotalAndLastReached) {
 }
 
 TEST(Telemetry, UnknownFlightModesAndFixTypesAreShownByNumber) {
-    EXPECT_EQ(gcs::copter_mode_name(99), "MODE(99)");
+    EXPECT_EQ(gcs::Copter{}.mode_name(99), "MODE(99)");
     EXPECT_EQ(gcs::gps_fix_name(GPS_FIX_TYPE_3D_FIX), "3D");
 }
 
 TEST(Telemetry, ModeNamesDependOnTheVehicleType) {
-    EXPECT_EQ(gcs::mode_name(MAV_TYPE_QUADROTOR, 9), "LAND");
-    EXPECT_EQ(gcs::mode_name(MAV_TYPE_SUBMARINE, 9), "SURFACE");
-    EXPECT_EQ(gcs::mode_name(MAV_TYPE_SUBMARINE, 19), "MANUAL");
+    EXPECT_EQ(gcs::Copter{}.mode_name(9), "LAND");
+    EXPECT_EQ(gcs::Submarine{}.mode_name(9), "SURFACE");
+    EXPECT_EQ(gcs::Submarine{}.mode_name(19), "MANUAL");
 }

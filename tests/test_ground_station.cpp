@@ -17,7 +17,8 @@ protected:
     gcs::test::FakeVehicle vehicle;
     std::vector<std::string> lines;
     gcs::VehicleSession session{vehicle, gcs::GroundStation::streams(), [this] { return vehicle.now; }};
-    gcs::GroundStation station{session, "sitl:5760", [this](const std::string& l) { lines.push_back(l); },
+    gcs::VehicleFactoryGenerator vehicles;
+    gcs::GroundStation station{session, "sitl:5760", vehicles, [this](const std::string& l) { lines.push_back(l); },
                                [this] { return vehicle.now; }};
 
     int logged(const std::string& text) const {

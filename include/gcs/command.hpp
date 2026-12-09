@@ -26,16 +26,10 @@ namespace cmd {
 Command arm();
 Command disarm();
 Command takeoff(float altitude_m);
-// ArduPilot custom mode via MAV_CMD_DO_SET_MODE. mav_type only affects the label.
-Command set_mode(std::uint32_t custom_mode, std::uint8_t mav_type = MAV_TYPE_QUADROTOR);
+// ArduPilot custom mode via MAV_CMD_DO_SET_MODE. name is only for the label.
+Command set_mode(std::uint32_t custom_mode, std::string_view name);
 Command mission_start();                      // start the uploaded mission from the first item (AUTO)
 }  // namespace cmd
-
-// Custom mode number for a name such as "guided" (case-insensitive), for that kind of vehicle.
-std::optional<std::uint32_t> mode_from_name(std::uint8_t mav_type, std::string_view name);
-
-// The same for ArduCopter.
-std::optional<std::uint32_t> copter_mode_from_name(std::string_view name);
 
 enum class CommandOutcome {
     Accepted,

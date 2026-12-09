@@ -1,4 +1,5 @@
 #include "gcs/command.hpp"
+#include "gcs/copter.hpp"
 #include "test_support.hpp"
 
 #include <gmock/gmock.h>
@@ -136,7 +137,7 @@ TEST_F(CommandClientTest, InProgressWithNoFinalResultResendsAfterTheLongerTimeou
 }
 
 TEST_F(CommandClientTest, QueuedCommandsAreSentInOrderEachAfterThePreviousCompletes) {
-    submit(gcs::cmd::set_mode(4));
+    submit(gcs::cmd::set_mode(4, "GUIDED"));
     submit(gcs::cmd::arm());
     submit(gcs::cmd::takeoff(10));
     ASSERT_EQ(sent.size(), 1U);
@@ -153,7 +154,7 @@ TEST_F(CommandClientTest, QueuedCommandsAreSentInOrderEachAfterThePreviousComple
 }
 
 TEST_F(CommandClientTest, CancellingFromAFailureCallbackStopsTheRestOfASequenceBeingSent) {
-    client.submit(kVehicle, kAutopilot, gcs::cmd::set_mode(4),
+    client.submit(kVehicle, kAutopilot, gcs::cmd::set_mode(4, "GUIDED"),
                   [this](const CommandResult& r) {
                       results.push_back(r);
                       if (r.outcome != CommandOutcome::Accepted) {
@@ -175,7 +176,7 @@ TEST_F(CommandClientTest, CancellingFromAFailureCallbackStopsTheRestOfASequenceB
 }
 
 TEST_F(CommandClientTest, SequenceSendsEachStepAfterThePreviousIsAccepted) {
-    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm(), gcs::cmd::takeoff(10)});
+    submit_sequence({gcs::cmd::set_mode(4, "GUIDED"), gcs::cmd::arm(), gcs::cmd::takeoff(10)});
     ASSERT_EQ(sent.size(), 1U);
     EXPECT_EQ(sent_command(0), MAV_CMD_DO_SET_MODE);
 
@@ -196,7 +197,7 @@ TEST_F(CommandClientTest, SequenceSendsEachStepAfterThePreviousIsAccepted) {
 }
 
 TEST_F(CommandClientTest, FailedStepCancelsTheRestOfItsSequenceWithoutSendingThem) {
-    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm(), gcs::cmd::takeoff(10)});
+    submit_sequence({gcs::cmd::set_mode(4, "GUIDED"), gcs::cmd::arm(), gcs::cmd::takeoff(10)});
 
     ack(MAV_CMD_DO_SET_MODE, MAV_RESULT_DENIED);
     EXPECT_EQ(sent.size(), 1U) << "arm and takeoff must never be transmitted";
@@ -211,7 +212,7 @@ TEST_F(CommandClientTest, FailedStepCancelsTheRestOfItsSequenceWithoutSendingThe
 }
 
 TEST_F(CommandClientTest, TimedOutStepAlsoCancelsTheRestOfItsSequence) {
-    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm()});
+    submit_sequence({gcs::cmd::set_mode(4, "GUIDED"), gcs::cmd::arm()});
     advance(1500ms);
     advance(1500ms);
     advance(1500ms);  // three unanswered attempts
@@ -222,8 +223,8 @@ TEST_F(CommandClientTest, TimedOutStepAlsoCancelsTheRestOfItsSequence) {
 }
 
 TEST_F(CommandClientTest, FailureDoesNotCancelCommandsSubmittedSeparately) {
-    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm()});
-    submit(gcs::cmd::set_mode(5));  // typed separately: not part of the sequence
+    submit_sequence({gcs::cmd::set_mode(4, "GUIDED"), gcs::cmd::arm()});
+    submit(gcs::cmd::set_mode(5, "LOITER"));  // typed separately: not part of the sequence
 
     ack(MAV_CMD_DO_SET_MODE, MAV_RESULT_FAILED);
     ASSERT_EQ(results.size(), 2U) << "the failed step and its own cancelled arm only";
@@ -237,7 +238,7 @@ TEST_F(CommandClientTest, FailureDoesNotCancelCommandsSubmittedSeparately) {
 
 TEST_F(CommandClientTest, SeparateSingleCommandsAreIndependent) {
     submit(gcs::cmd::arm());
-    submit(gcs::cmd::set_mode(5));
+    submit(gcs::cmd::set_mode(5, "LOITER"));
 
     ack(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_TEMPORARILY_REJECTED);
     ASSERT_EQ(sent.size(), 2U);
@@ -249,8 +250,8 @@ TEST_F(CommandClientTest, SeparateSingleCommandsAreIndependent) {
 }
 
 TEST_F(CommandClientTest, CancelAllStopsEverySequence) {
-    submit_sequence({gcs::cmd::set_mode(4), gcs::cmd::arm()});
-    submit(gcs::cmd::set_mode(5));
+    submit_sequence({gcs::cmd::set_mode(4, "GUIDED"), gcs::cmd::arm()});
+    submit(gcs::cmd::set_mode(5, "LOITER"));
     client.cancel_all();
     EXPECT_EQ(sent.size(), 1U);
     ASSERT_EQ(results.size(), 3U);
@@ -320,7 +321,7 @@ TEST(CommandBuilders, SetTheDocumentedParameters) {
     const auto takeoff = gcs::cmd::takeoff(15);
     EXPECT_EQ(takeoff.id, MAV_CMD_NAV_TAKEOFF);
     EXPECT_EQ(takeoff.params[6], 15.0F);
-    const auto mode = gcs::cmd::set_mode(6);
+    const auto mode = gcs::cmd::set_mode(6, "RTL");
     EXPECT_EQ(mode.id, MAV_CMD_DO_SET_MODE);
     EXPECT_EQ(mode.params[0], static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED));
     EXPECT_EQ(mode.params[1], 6.0F);
@@ -329,8 +330,8 @@ TEST(CommandBuilders, SetTheDocumentedParameters) {
 }
 
 TEST(CommandBuilders, FlightModesCanBeLookedUpByNameIgnoringCase) {
-    EXPECT_EQ(gcs::copter_mode_from_name("guided"), 4U);
-    EXPECT_EQ(gcs::copter_mode_from_name("RTL"), 6U);
-    EXPECT_EQ(gcs::copter_mode_from_name("Smart_RTL"), 21U);
-    EXPECT_FALSE(gcs::copter_mode_from_name("hover").has_value());
+    EXPECT_EQ(gcs::Copter{}.mode_from_name("guided"), 4U);
+    EXPECT_EQ(gcs::Copter{}.mode_from_name("RTL"), 6U);
+    EXPECT_EQ(gcs::Copter{}.mode_from_name("Smart_RTL"), 21U);
+    EXPECT_FALSE(gcs::Copter{}.mode_from_name("hover").has_value());
 }

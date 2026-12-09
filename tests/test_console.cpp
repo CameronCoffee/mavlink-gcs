@@ -43,7 +43,8 @@ protected:
                                           mission_msgs.push_back(m);
                                           return true;
                                       }};
-    gcs::Console console{telemetry, command_client, mission_client,
+    gcs::VehicleFactoryGenerator vehicles;
+    gcs::Console console{telemetry, command_client, mission_client, vehicles,
                          [this](const std::string& line) { lines.push_back(line); },
                          [this] { return now; }};
 

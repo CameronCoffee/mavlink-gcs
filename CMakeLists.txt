@@ -31,13 +31,16 @@ target_include_directories(mavlink_headers SYSTEM INTERFACE ${mavlink_SOURCE_DIR
 add_library(gcs_core
   src/command.cpp
   src/console.cpp
+  src/copter.cpp
   src/flight_test.cpp
   src/ground_station.cpp
   src/mavlink_link.cpp
   src/mission.cpp
   src/plans.cpp
+  src/submarine.cpp
   src/telemetry.cpp
   src/tcp_transport.cpp
+  src/vehicle.cpp
   src/vehicle_session.cpp)
 target_include_directories(gcs_core PUBLIC include)
 target_link_libraries(gcs_core PUBLIC mavlink_headers)
@@ -62,6 +65,7 @@ add_executable(gcs_tests
   tests/test_mission.cpp
   tests/test_plans.cpp
   tests/test_telemetry.cpp
+  tests/test_vehicle.cpp
   tests/test_vehicle_session.cpp)
 target_link_libraries(gcs_tests PRIVATE gcs_core GTest::gmock GTest::gtest_main)
 target_compile_options(gcs_tests PRIVATE -Wall -Wextra)

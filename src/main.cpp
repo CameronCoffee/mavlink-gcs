@@ -80,7 +80,8 @@ int main(int argc, char** argv) {
 
     gcs::TcpTransport tcp(host, port);
     gcs::VehicleSession session(tcp, gcs::GroundStation::streams());
-    gcs::GroundStation station(session, host + ":" + std::to_string(port), print_line);
+    gcs::VehicleFactoryGenerator vehicles;
+    gcs::GroundStation station(session, host + ":" + std::to_string(port), vehicles, print_line);
     ConsoleInput input;
 
     print_line("type 'help' for commands");

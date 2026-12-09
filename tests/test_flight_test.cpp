@@ -15,7 +15,9 @@ class FlightTestTest : public ::testing::Test {
 protected:
     gcs::test::FakeVehicle vehicle;
     gcs::VehicleSession session{vehicle, gcs::FlightTest::streams(), [this] { return vehicle.now; }};
-    gcs::FlightTest test{session, "fake", 300s, [](const std::string&) {}, [this] { return vehicle.now; }};
+    gcs::VehicleFactoryGenerator vehicles;
+    gcs::FlightTest test{session, "fake", 300s, vehicles, [](const std::string&) {},
+                         [this] { return vehicle.now; }};
     Result result = Result::Running;
 
     // Runs the test for a while: the vehicle reports 10 times a second.
@@ -107,7 +109,7 @@ TEST_F(FlightTestTest, SubmarineIsDisarmedOnceItHasSurfacedAndThenPasses) {
     run();
     EXPECT_FALSE(vehicle.armed);
     EXPECT_EQ(result, Result::Passed);
-    EXPECT_TRUE(test.summary().submarine);
+    EXPECT_EQ(test.summary().height_word, "depth");
 }
 
 TEST_F(FlightTestTest, SubmarineIsNotDisarmedWhileStillSubmerged) {

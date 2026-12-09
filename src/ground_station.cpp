@@ -10,10 +10,11 @@ std::vector<StreamRequest> GroundStation::streams() {
             {MAVLINK_MSG_ID_GPS_RAW_INT, 1},         {MAVLINK_MSG_ID_MISSION_CURRENT, 1}};
 }
 
-GroundStation::GroundStation(VehicleSession& session, std::string address, Console::Log log,
+GroundStation::GroundStation(VehicleSession& session, std::string address,
+                             VehicleFactoryGenerator& vehicles, Console::Log log,
                              VehicleSession::Now now)
     : session_(session), address_(std::move(address)), log_(std::move(log)), now_(std::move(now)),
-      console_(session_.telemetry(), session_.commands(), session_.missions(), log_, now_),
+      console_(session_.telemetry(), session_.commands(), session_.missions(), vehicles, log_, now_),
       connected_at_(now_()), next_status_(now_() + std::chrono::seconds(1)) {}
 
 bool GroundStation::step(int poll_ms) {
@@ -54,7 +55,7 @@ bool GroundStation::step(int poll_ms) {
     if (now_() >= next_status_) {
         next_status_ += std::chrono::seconds(1);
         if (session_.link_ok() && console_.watch()) {
-            log_(status_line(session_.telemetry().state()));
+            log_(console_.status());
         }
     }
     return true;
@@ -67,7 +68,7 @@ void GroundStation::report_vehicle() {
         last_text_ = state.last_status_text;
         log_("vehicle: " + last_text_);
     }
-    if (state.custom_mode == copter_mode::kAuto && state.mission_current != last_mission_current_) {
+    if (state.custom_mode == ardupilot_mode::kAuto && state.mission_current != last_mission_current_) {
         last_mission_current_ = state.mission_current;
         if (state.mission_current) {
             log_("mission: now on item " + std::to_string(*state.mission_current));

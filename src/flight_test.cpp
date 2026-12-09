@@ -23,8 +23,8 @@ std::vector<StreamRequest> FlightTest::streams() {
 }
 
 FlightTest::FlightTest(VehicleSession& session, std::string address, std::chrono::seconds timeout,
-                       Log log, VehicleSession::Now now)
-    : session_(session), address_(std::move(address)), timeout_(timeout), log_(std::move(log)),
+                       VehicleFactoryGenerator& vehicles, Log log, VehicleSession::Now now)
+    : session_(session), vehicles_(vehicles), address_(std::move(address)), timeout_(timeout), log_(std::move(log)),
       now_(std::move(now)), started_(now_()) {}
 
 FlightTest::Result FlightTest::result() const {
@@ -88,8 +88,8 @@ void FlightTest::watch_vehicle() {
     if (s.mission_last_reached && reached_.insert(*s.mission_last_reached).second) {
         log_("reached mission item " + std::to_string(*s.mission_last_reached));
     }
-    max_alt_ = std::max(max_alt_, s.rel_alt_m);
-    max_depth_ = std::max(max_depth_, -s.rel_alt_m);
+    max_height_ =
+        std::max(max_height_, vehicles_.factory_for(s.mav_type)->make()->height(s.rel_alt_m));
 }
 
 void FlightTest::wait_for_vehicle() {
@@ -105,11 +105,10 @@ void FlightTest::upload_when_gps_ready() {
     if (s.gps_fix_type < GPS_FIX_TYPE_3D_FIX) {
         return;
     }
-    submarine_ = is_submarine(s.mav_type);
-    mission_ = submarine_ ? mission::dive_square(s.lat_deg, s.lon_deg, kDiveSideM, kDepthM)
-                          : mission::square(s.lat_deg, s.lon_deg, kSideM, kAltM);
-    log_("3D fix; uploading " + std::to_string(mission_.size()) + "-item " +
-         (submarine_ ? "dive square mission (submarine)" : "square mission"));
+    vehicle_ = vehicles_.factory_for(s.mav_type)->make();
+    const SquareSpec spec = vehicle_->square_spec();
+    mission_ = vehicle_->square(s.lat_deg, s.lon_deg, spec.side_m, spec.height_m);
+    log_("3D fix; uploading " + std::to_string(mission_.size()) + "-item " + spec.name);
     stage_ = Stage::Uploading;
     session_.missions().upload(*session_.telemetry().target_system(), MAV_COMP_ID_AUTOPILOT1, mission_,
                                [this](const MissionResult& r) { verify_upload(r); }, now_());
@@ -208,28 +207,28 @@ void FlightTest::check_progress() {
     } else if (!disarmed_at_) {
         disarmed_at_ = now_();  // the final MISSION_ITEM_REACHED can arrive just after disarm
     }
-    // A copter disarms itself after landing; a submarine is disarmed from here once it has
-    // finished the mission and is back at the surface.
-    if (submarine_ && all && s.armed && !disarm_sent_ && s.rel_alt_m > -kDepthToleranceM) {
-        disarm_submarine();
+    // Some vehicles disarm themselves; others are disarmed from here once the mission is done.
+    if (all && s.armed && !disarm_sent_) {
+        if (const auto why = vehicle_->disarm_after_mission(s)) {
+            disarm(*why);
+        }
     }
     if (!disarmed_at_ || (!all && now_() - *disarmed_at_ <= 3s)) {
         return;
     }
     if (!all) {
         fail("disarmed before reaching every mission item");
-    } else if (submarine_ && max_depth_ < kDepthM - kDepthToleranceM) {
-        fail("never reached mission depth (max " + std::to_string(max_depth_) + " m)");
-    } else if (!submarine_ && max_alt_ < kAltM * 0.9F) {
-        fail("never reached mission altitude (max " + std::to_string(max_alt_) + " m)");
+    } else if (const auto why = vehicle_->height_failure(max_height_,
+                                                         vehicle_->square_spec().height_m)) {
+        fail(*why);
     } else {
         stage_ = Stage::Passed;
     }
 }
 
-void FlightTest::disarm_submarine() {
+void FlightTest::disarm(const std::string& why) {
     disarm_sent_ = true;
-    log_("surfaced; disarming");
+    log_(why);
     session_.commands().submit(*session_.telemetry().target_system(), MAV_COMP_ID_AUTOPILOT1,
         cmd::disarm(),
         [this](const CommandResult& r) {
@@ -242,12 +241,13 @@ void FlightTest::disarm_submarine() {
 
 FlightTest::Summary FlightTest::summary() const {
     Summary out;
-    out.submarine = submarine_;
+    if (vehicle_ != nullptr) {
+        out.height_word = vehicle_->square_spec().height_word;
+    }
     out.items_reached = static_cast<int>(
         std::count_if(reached_.begin(), reached_.end(), [](int i) { return i >= 1; }));
     out.items_total = mission_.empty() ? 0 : mission_.size() - 1;
-    out.max_alt_m = max_alt_;
-    out.max_depth_m = max_depth_;
+    out.max_height_m = max_height_;
     out.arm_attempts = arm_attempts_;
     out.failure = failure_;
     return out;
