@@ -32,7 +32,7 @@ ArduSub, with an end-to-end dive test ([step 6](#step-6-underwater-vehicle-ardus
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
-- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 98 GoogleTest /
+- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 118 GoogleTest /
   gMock tests check timing to the millisecond without sleeping
 - **CI:** every push builds, runs the unit tests, then starts ArduPilot SITL in Docker and flies a
   full mission headless, then does the same underwater with ArduSub, failing the build if any step
@@ -55,15 +55,18 @@ docker compose run --rm dev /build/flight_test sitl 5760   # the CI flight test
 ## Architecture
 
 ```
- main.cpp (console: I/O + loop)            flight_test.cpp (CI)
+ main.cpp (socket, keyboard, terminal)     tools/flight_test.cpp (CI: socket, terminal)
         │                                         │
-        ├── Console        typed commands: parse, validate, send    (clock + output passed in)
-        │      └── plan::  steps still needed for takeoff / arm / mission  (no I/O, no state) ◄── flight_test too
-        ├── Telemetry       vehicle state, link health          (no I/O, time passed in)
-        ├── CommandClient   COMMAND_LONG / COMMAND_ACK          (no I/O, time passed in)
-        ├── MissionClient   mission upload / download           (no I/O, time passed in)
-        └── MavlinkLink     framing, CRC, packing   (official MAVLink C headers)
-                 └── Transport (interface) ── TcpTransport (POSIX) | MockTransport (gMock)
+        GroundStation  reports events, status     FlightTest  upload, arm, run, judge
+        │   └── Console  typed commands           │
+        │         └── plan::  steps still needed for takeoff / arm / mission  (no I/O, no state)
+        └──────────────────┬──────────────────────┘
+                     VehicleSession   one pass of the event loop: connect, heartbeat, dispatch
+                           ├── Telemetry       vehicle state, link health    (no I/O, time passed in)
+                           ├── CommandClient   COMMAND_LONG / COMMAND_ACK    (no I/O, time passed in)
+                           ├── MissionClient   mission upload / download     (no I/O, time passed in)
+                           └── MavlinkLink     framing, CRC, packing   (official MAVLink C headers)
+                                    └── Connection (interface) ── TcpTransport (POSIX) | FakeVehicle (tests)
 ```
 
 **No I/O, time passed in:** the class never touches the network or reads the clock itself. It sends
@@ -74,8 +77,8 @@ clock, so timeouts and resends are checked to the millisecond without waiting.
 
 | Path | Contents |
 |------|----------|
-| `include/gcs/`, `src/` | the library: transport, link, telemetry, commands, missions |
-| `src/main.cpp` | interactive console: I/O and the event loop (commands are in `src/console.cpp`) |
+| `include/gcs/`, `src/` | the library: transport, link, telemetry, commands, missions, session, ground station, flight test |
+| `src/main.cpp` | interactive console: socket, keyboard thread and output (logic is in `src/ground_station.cpp` and `src/console.cpp`) |
 | `tools/flight_test.cpp` | headless end-to-end test against a live vehicle |
 | `tests/` | GoogleTest / gMock unit tests |
 | `sim/` | ArduPilot SITL Dockerfile and a pymavlink smoke test |
@@ -165,7 +168,9 @@ What it does:
 | `src/telemetry.cpp` | applies messages to `VehicleState` (unit conversion, unknown-value handling), link timeout, ArduCopter mode names |
 | `src/console.cpp` | the typed commands: parsing, validation, the link check, mission upload → read-back → verify, status line |
 | `src/plans.cpp` | command sequences from the vehicle state: only the steps still needed (GUIDED, arm, ...) |
-| `src/main.cpp` | console app: connect/reconnect loop, heartbeat, telemetry requests, keyboard thread |
+| `src/vehicle_session.cpp` | the event loop shared by both programs: connect/reconnect, heartbeat, dispatch, telemetry requests |
+| `src/ground_station.cpp` | what the console app reports: link changes, vehicle messages, mission progress, status line |
+| `src/main.cpp` | console app: socket, keyboard thread, output |
 
 ### Tests
 
@@ -282,7 +287,7 @@ registers each test with CTest individually.
 docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /build --output-on-failure"
 ```
 
-98 tests, all passing:
+118 tests, all passing:
 
 | Suite | Tests | Style |
 |-------|-------|-------|
@@ -296,6 +301,9 @@ docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /b
 | `MissionSquare`, `MissionDiveSquare`, `MissionCompare` | 4 | mission geometry and read-back comparison rules |
 | `Plans` | 9 | plain `TEST` on stateless functions: which steps each vehicle state needs |
 | `ConsoleTest` | 33 | `TEST_F` wiring `Console` to the real `Telemetry` and clients with captured sends, a fake clock and captured output; the test plays the vehicle (link loss, a denied mode change cancelling a takeoff, a full upload → read-back → verify, a mismatch, and the submarine commands) |
+| `VehicleSessionTest` | 5 | `FakeVehicle` behind the connection interface: heartbeat timing, telemetry requests, reconnection |
+| `GroundStationTest` | 6 | link up/down, the silent-vehicle warning, new messages logged once, the status line |
+| `FlightTestTest` | 9 | the pass and fail rules for copter and submarine, without a simulator |
 
 Conventions:
 
@@ -307,7 +315,7 @@ Conventions:
 
 ## Step 5: end-to-end flight test and CI
 
-`tools/flight_test.cpp` is a headless test against a live vehicle. It:
+`tools/flight_test.cpp` is a headless test against a live vehicle (the logic is `FlightTest`, `src/flight_test.cpp`). It:
 
 1. waits for the vehicle and a 3D GPS fix
 2. uploads a 40 m square mission at 15 m, reads it back and verifies it

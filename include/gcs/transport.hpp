@@ -20,4 +20,11 @@ public:
     virtual bool write(std::span<const std::uint8_t> data) = 0;
 };
 
+// A Transport that can be opened and reopened.
+class Connection : public Transport {
+public:
+    virtual bool connect() = 0;  // false if it couldn't; safe to call again
+    virtual bool connected() const = 0;
+};
+
 }  // namespace gcs
