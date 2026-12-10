@@ -1,9 +1,11 @@
 #include "gcs/flight_test.hpp"
 
+#include "gcs/mission_service.hpp"
 #include "gcs/plans.hpp"
 
 #include <algorithm>
 #include <set>
+#include <sstream>
 #include <utility>
 
 namespace gcs {
@@ -44,7 +46,8 @@ private:
     void watch_vehicle();
     void wait_for_vehicle();
     void upload_when_gps_ready();
-    void verify_upload(const MissionResult& uploaded);
+    void on_uploaded(const MissionResult& result);
+    void on_verified(const MissionService::Verification& verification);
     void arm_until_ready();
     void start_mission();
     void check_progress();
@@ -59,10 +62,11 @@ private:
     Log log_;
     VehicleSession::Now now_;
     Clock::time_point started_;
+    std::shared_ptr<MissionService> missions_;
 
     Stage stage_ = Stage::Connecting;
     std::string failure_;
-    std::vector<MissionItem> mission_;
+    MissionPlan square_;  // the mission being flown
     std::set<int> reached_;
     std::optional<Clock::time_point> disarmed_at_;
     std::shared_ptr<const Vehicle> vehicle_;  // set when the mission is built
@@ -81,7 +85,8 @@ private:
 FlightTestImpl::FlightTestImpl(VehicleSession& session, std::string address, std::chrono::seconds timeout,
                        VehicleRegistry& vehicles, Log log, VehicleSession::Now now)
     : session_(session), vehicles_(vehicles), address_(std::move(address)), timeout_(timeout), log_(std::move(log)),
-      now_(std::move(now)), started_(now_()) {}
+      now_(std::move(now)), started_(now_()),
+      missions_(make_mission_service(session_.missions(), now_)) {}
 
 FlightTestImpl::Result FlightTestImpl::result() const {
     if (stage_ == Stage::Passed) {
@@ -162,35 +167,39 @@ void FlightTestImpl::upload_when_gps_ready() {
         return;
     }
     vehicle_ = vehicles_.get(state.mav_type);
-    const SquareSpec specification = vehicle_->square_spec();
-    mission_ = vehicle_->square(state.latitude_deg, state.longitude_deg, specification.side_m, specification.height_m);
-    log_("3D fix; uploading " + std::to_string(mission_.size()) + "-item " + specification.name);
-    stage_ = Stage::Uploading;
-    session_.missions().upload(*session_.telemetry().target_system(), MAV_COMP_ID_AUTOPILOT1, mission_,
-                               [this](const MissionResult& result) { verify_upload(result); }, now_());
-}
-
-// Reads the mission back and checks the vehicle stored what we sent.
-void FlightTestImpl::verify_upload(const MissionResult& uploaded) {
-    if (uploaded.outcome != MissionOutcome::Success) {
-        fail("upload " + to_string(uploaded));
+    std::istringstream no_arguments;  // the vehicle's default square
+    square_ = vehicle_->plan_square(no_arguments, state);
+    if (!square_.refusal.empty()) {
+        fail(square_.refusal);
         return;
     }
-    log_("upload: " + to_string(uploaded));
-    session_.missions().download(*session_.telemetry().target_system(), MAV_COMP_ID_AUTOPILOT1,
-        [this](const MissionResult& download_result, const std::vector<MissionItem>& back) {
-            if (download_result.outcome != MissionOutcome::Success) {
-                fail("read-back " + to_string(download_result));
-            } else if (const auto difference = mission::compare(mission_, back)) {
-                fail("read-back mismatch: " + *difference);
-            } else {
-                log_("read-back verified: " + std::to_string(back.size()) + " items match");
-                stage_ = Stage::Arming;
-                arming_since_ = now_();
-                next_arm_attempt_ = now_();
-            }
-        },
-        now_());
+    log_("3D fix; uploading " + std::to_string(square_.items.size()) + "-item " + square_.name);
+    stage_ = Stage::Uploading;
+    missions_->upload_and_verify(
+        *session_.telemetry().target_system(), square_.items,
+        [this](const MissionResult& result) { on_uploaded(result); },
+        [this](const MissionService::Verification& verification) { on_verified(verification); });
+}
+
+void FlightTestImpl::on_uploaded(const MissionResult& result) {
+    if (result.outcome != MissionOutcome::Success) {
+        fail("upload " + to_string(result));
+    } else {
+        log_("upload: " + to_string(result));
+    }
+}
+
+void FlightTestImpl::on_verified(const MissionService::Verification& verification) {
+    if (verification.read_back.outcome != MissionOutcome::Success) {
+        fail("read-back " + to_string(verification.read_back));
+    } else if (verification.mismatch) {
+        fail("read-back mismatch: " + *verification.mismatch);
+    } else {
+        log_("read-back verified: " + std::to_string(verification.item_count) + " items match");
+        stage_ = Stage::Arming;
+        arming_since_ = now_();
+        next_arm_attempt_ = now_();
+    }
 }
 
 void FlightTestImpl::arm_until_ready() {
@@ -253,7 +262,7 @@ void FlightTestImpl::check_progress() {
         return;
     }
     const auto& state = session_.telemetry().state();
-    const int last_item = static_cast<int>(mission_.size()) - 1;
+    const int last_item = static_cast<int>(square_.items.size()) - 1;
     bool all = true;
     for (int index = 1; index <= last_item; ++index) {
         all = all && reached_.contains(index);
@@ -275,7 +284,7 @@ void FlightTestImpl::check_progress() {
     if (!all) {
         fail("disarmed before reaching every mission item");
     } else if (const auto why = vehicle_->height_failure(max_height_,
-                                                         vehicle_->square_spec().height_m)) {
+                                                         square_.height_m)) {
         fail(*why);
     } else {
         stage_ = Stage::Passed;
@@ -297,12 +306,12 @@ void FlightTestImpl::disarm(const std::string& why) {
 
 FlightTestImpl::Summary FlightTestImpl::summary() const {
     Summary out;
-    if (vehicle_ != nullptr) {
-        out.height_word = vehicle_->square_spec().height_word;
+    if (!square_.height_word.empty()) {
+        out.height_word = square_.height_word;
     }
     out.items_reached = static_cast<int>(
         std::count_if(reached_.begin(), reached_.end(), [](int item) { return item >= 1; }));
-    out.items_total = mission_.empty() ? 0 : mission_.size() - 1;
+    out.items_total = square_.items.empty() ? 0 : square_.items.size() - 1;
     out.max_height_m = max_height_;
     out.arm_attempts = arm_attempts_;
     out.failure = failure_;

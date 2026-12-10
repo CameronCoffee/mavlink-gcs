@@ -20,11 +20,21 @@ struct Plan {
     std::string refusal{};  // empty if there are steps to send
 };
 
-// The square mission for a kind of vehicle: its defaults and the limits on what can be typed.
+// A square mission around the vehicle: what to upload, or why it is refused.
 // "Height" is altitude for a copter and depth for a submarine.
-struct SquareSpec {
-    const char* name;         // "square mission"
-    const char* height_word;  // "altitude" or "depth"
+struct MissionPlan {
+    std::vector<MissionItem> items{};
+    std::string name{};         // "square mission"
+    std::string description{};  // "6 items, 20 m side, 5 m depth"
+    std::string height_word{};  // "altitude" or "depth"
+    float height_m = 0.0F;
+    std::string refusal{};  // empty if there is a mission to upload
+};
+
+// The square for a kind of vehicle: its defaults and the height limits on what can be typed.
+struct SquareSettings {
+    const char* name;
+    const char* height_word;
     float side_m;
     float height_m;
     float min_height_m;
@@ -52,9 +62,9 @@ public:
     // of each kind of vehicle. Anything else is refused. arguments holds the rest of the line.
     Plan plan_for(std::string_view verb, std::istream& arguments, const VehicleState& state) const;
 
-    virtual SquareSpec square_spec() const = 0;
-    virtual std::vector<MissionItem> square(double latitude_deg, double longitude_deg, float side_m,
-                                            float height_m) const = 0;
+    // The square mission around the vehicle. arguments holds the typed side length and height;
+    // either may be left out, for the default.
+    MissionPlan plan_square(std::istream& arguments, const VehicleState& state) const;
 
     // End-to-end test: if the ground station has to disarm the vehicle now that the mission is
     // done, the message to log. A vehicle that disarms itself returns nothing.
@@ -67,6 +77,10 @@ private:
     // The commands that depend on the kind of vehicle: takeoff, land, rtl, surface.
     virtual Plan plan_movement(std::string_view verb, std::istream& arguments,
                                   const VehicleState& state) const = 0;
+
+    virtual SquareSettings square_settings() const = 0;
+    virtual std::vector<MissionItem> square(double latitude_deg, double longitude_deg, float side_m,
+                                            float height_m) const = 0;
 };
 
 // Holds one vehicle of each kind and hands out the one for a HEARTBEAT type. The programs create

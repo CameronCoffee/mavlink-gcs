@@ -32,7 +32,7 @@ ArduSub, with an end-to-end dive test ([step 6](#step-6-underwater-vehicle-ardus
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
-- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 127 GoogleTest /
+- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 136 GoogleTest /
   gMock tests check timing to the millisecond without sleeping
 - **CI:** every push builds, runs the unit tests, then starts ArduPilot SITL in Docker and flies a
   full mission headless, then does the same underwater with ArduSub, failing the build if any step
@@ -59,6 +59,8 @@ docker compose run --rm dev /build/flight_test sitl 5760   # the CI flight test
         │                                         │
         GroundStation  reports events, status     FlightTest  upload, arm, run, judge
         │   └── Console  typed commands           │
+        │         ├── PlanExecutor   send a plan, or log why it was refused
+        │         ├── MissionService upload and verify, download ◄── FlightTest too
         │         └── plan::  steps still needed for takeoff / arm / mission  (no I/O, no state)
         │
         │   Vehicle (interface) ── Copter | Submarine    all that differs by kind of vehicle
@@ -293,7 +295,7 @@ registers each test with CTest individually.
 docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /build --output-on-failure"
 ```
 
-127 tests, all passing:
+136 tests, all passing:
 
 | Suite | Tests | Style |
 |-------|-------|-------|
@@ -307,10 +309,12 @@ docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /b
 | `MissionSquare`, `MissionDiveSquare`, `MissionCompare` | 4 | mission geometry and read-back comparison rules |
 | `Plans` | 9 | plain `TEST` on stateless functions: which steps each vehicle state needs |
 | `ConsoleTest` | 33 | `TEST_F` wiring `Console` to the real `Telemetry` and clients with captured sends, a fake clock and captured output; the test plays the vehicle (link loss, a denied mode change cancelling a takeoff, a full upload → read-back → verify, a mismatch, and the submarine commands) |
+| `PlanExecutorTest` | 3 | refusals, no link, and the result of each step |
+| `MissionServiceTest` | 3 | upload then read-back, a rejected upload, one transfer at a time |
 | `VehicleSessionTest` | 5 | `FakeVehicle` behind the connection interface: heartbeat timing, telemetry requests, reconnection |
 | `GroundStationTest` | 6 | link up/down, the silent-vehicle warning, new messages logged once, the status line |
 | `FlightTestTest` | 9 | the pass and fail rules for copter and submarine, without a simulator |
-| `Vehicle` | 9 | what differs between `Copter` and `Submarine`: height, mode lookup, refused commands, when to disarm |
+| `Vehicle` | 12 | what differs between `Copter` and `Submarine`: height, mode lookup, refused commands, square missions, when to disarm |
 
 Conventions:
 

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "gcs/command.hpp"
-#include "gcs/mission.hpp"
+#include "gcs/mission_service.hpp"
+#include "gcs/plan_executor.hpp"
 #include "gcs/telemetry.hpp"
 #include "gcs/vehicle.hpp"
 
@@ -18,11 +18,10 @@ namespace gcs {
 // One-line vehicle status: mode, armed, position, altitude, speeds, battery, GPS, waypoint.
 std::string status_line(const VehicleState& state, const Vehicle& vehicle);
 
-// The ground station's typed commands: parses a line, checks it against the vehicle state,
-// and sends it through the command and mission clients.
+// The ground station's typed commands: parses a line, asks the vehicle for a plan or the mission
+// service for a transfer, and prints what comes back.
 //
-// Dependencies are injected: the real Telemetry and clients (which send through their own
-// injected functions), a log function for all output, and a clock. No terminal, socket or
+// Dependencies are injected: Telemetry, the PlanExecutor, the MissionService, a log function for all output, and a clock. No terminal, socket or
 // vehicle is needed, so every command is unit tested.
 class Console {
 public:
@@ -43,8 +42,8 @@ public:
     virtual std::string status() const = 0;
 };
 
-std::shared_ptr<Console> make_console(const Telemetry& telemetry, CommandClient& command_client,
-                                      MissionClient& mission_client, VehicleRegistry& vehicles,
+std::shared_ptr<Console> make_console(const Telemetry& telemetry, PlanExecutor& executor,
+                                      MissionService& missions, VehicleRegistry& vehicles,
                                       Console::Log log,
                                       Console::Now now = Console::Clock::now);
 

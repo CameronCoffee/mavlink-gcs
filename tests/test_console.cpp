@@ -49,7 +49,12 @@ protected:
     gcs::MissionClient& mission_client = *mission_client_owner;
     const std::shared_ptr<gcs::VehicleRegistry> vehicles_owner = gcs::make_vehicle_registry();
     gcs::VehicleRegistry& vehicles = *vehicles_owner;
-    const std::shared_ptr<gcs::Console> console_owner = gcs::make_console(telemetry, command_client, mission_client, vehicles,
+    const std::shared_ptr<gcs::PlanExecutor> executor = gcs::make_plan_executor(
+        telemetry, command_client, [this](const std::string& line) { lines.push_back(line); },
+        [this] { return now; });
+    const std::shared_ptr<gcs::MissionService> missions =
+        gcs::make_mission_service(mission_client, [this] { return now; });
+    const std::shared_ptr<gcs::Console> console_owner = gcs::make_console(telemetry, *executor, *missions, vehicles,
                          [this](const std::string& line) { lines.push_back(line); },
                          [this] { return now; });
     gcs::Console& console = *console_owner;

@@ -33,6 +33,30 @@ TEST(Vehicle, TheRegistryKeepsOneVehicleOfEachKind) {
     EXPECT_NE(vehicles.get(MAV_TYPE_QUADROTOR), vehicles.get(MAV_TYPE_SUBMARINE));
 }
 
+gcs::MissionPlan plan_square(const gcs::Vehicle& vehicle, const std::string& typed,
+                             std::uint8_t gps_fix = GPS_FIX_TYPE_3D_FIX) {
+    std::istringstream inSS(typed);
+    gcs::VehicleState state;
+    state.gps_fix_type = gps_fix;
+    return vehicle.plan_square(inSS, state);
+}
+
+TEST(Vehicle, PlansItsOwnDefaultSquare) {
+    EXPECT_EQ(plan_square(gcs::Copter{}, "").description, "7 items, 40 m side, 15 m altitude");
+    EXPECT_EQ(plan_square(gcs::Submarine{}, "").description, "6 items, 20 m side, 5 m depth");
+}
+
+TEST(Vehicle, RefusesASquareOutsideItsLimits) {
+    EXPECT_EQ(plan_square(gcs::Copter{}, "4").refusal, "side must be 5-500 m and altitude 5-100 m");
+    EXPECT_EQ(plan_square(gcs::Submarine{}, "20 90").refusal,
+              "side must be 5-500 m and depth 1-50 m");
+    EXPECT_TRUE(plan_square(gcs::Submarine{}, "20 90").items.empty());
+}
+
+TEST(Vehicle, NeedsA3dFixToPlaceASquare) {
+    EXPECT_FALSE(plan_square(gcs::Copter{}, "", GPS_FIX_TYPE_NO_FIX).refusal.empty());
+}
+
 TEST(Vehicle, HeightIsAltitudeForACopterAndDepthForASubmarine) {
     EXPECT_STREQ(gcs::Copter{}.height_label(), "alt");
     EXPECT_FLOAT_EQ(gcs::Copter{}.height(12.0F), 12.0F);

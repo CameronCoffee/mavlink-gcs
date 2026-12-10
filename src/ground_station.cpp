@@ -28,6 +28,8 @@ private:
     std::string address_;
     Console::Log log_;
     VehicleSession::Now now_;
+    std::shared_ptr<PlanExecutor> executor_;
+    std::shared_ptr<MissionService> missions_;
     std::shared_ptr<Console> console_;
     Clock::time_point connected_at_;
     Clock::time_point next_status_;
@@ -43,8 +45,9 @@ GroundStationImpl::GroundStationImpl(VehicleSession& session, std::string addres
                              VehicleRegistry& vehicles, Console::Log log,
                              VehicleSession::Now now)
     : session_(session), address_(std::move(address)), log_(std::move(log)), now_(std::move(now)),
-      console_(make_console(session_.telemetry(), session_.commands(), session_.missions(), vehicles,
-                            log_, now_)),
+      executor_(make_plan_executor(session_.telemetry(), session_.commands(), log_, now_)),
+      missions_(make_mission_service(session_.missions(), now_)),
+      console_(make_console(session_.telemetry(), *executor_, *missions_, vehicles, log_, now_)),
       connected_at_(now_()), next_status_(now_() + std::chrono::seconds(1)) {}
 
 bool GroundStationImpl::step(int poll_ms) {

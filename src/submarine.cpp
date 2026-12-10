@@ -36,7 +36,7 @@ Plan Submarine::plan_movement(std::string_view verb, std::istream&, const Vehicl
                     " is not a submarine command; this vehicle is a submarine (use surface)"};
 }
 
-SquareSpec Submarine::square_spec() const {
+SquareSettings Submarine::square_settings() const {
     return {"dive square mission (submarine)", "depth", 20.0F, 5.0F, 1.0F, 50.0F};
 }
 

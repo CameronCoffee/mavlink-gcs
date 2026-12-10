@@ -36,6 +36,8 @@ add_library(gcs_core
   src/ground_station.cpp
   src/mavlink_link.cpp
   src/mission.cpp
+  src/mission_service.cpp
+  src/plan_executor.cpp
   src/plans.cpp
   src/submarine.cpp
   src/telemetry.cpp
@@ -63,6 +65,8 @@ add_executable(gcs_tests
   tests/test_ground_station.cpp
   tests/test_mavlink_link.cpp
   tests/test_mission.cpp
+  tests/test_mission_service.cpp
+  tests/test_plan_executor.cpp
   tests/test_plans.cpp
   tests/test_telemetry.cpp
   tests/test_vehicle.cpp

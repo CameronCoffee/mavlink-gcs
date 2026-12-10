@@ -73,8 +73,8 @@ namespace {
 
 class ConsoleImpl final : public Console {
 public:
-    ConsoleImpl(const Telemetry& telemetry, CommandClient& command_client,
-                MissionClient& mission_client, VehicleRegistry& vehicles, Log log, Now now);
+    ConsoleImpl(const Telemetry& telemetry, PlanExecutor& executor, MissionService& missions,
+                VehicleRegistry& vehicles, Log log, Now now);
 
     // The callbacks given to the clients capture this object, so it must not be copied.
     ConsoleImpl(const ConsoleImpl&) = delete;
@@ -87,14 +87,13 @@ public:
 
 private:
     void mission(std::istream& arguments);
-    void upload_square(std::uint8_t target, float side_m, float height_m);
+    void upload_square(std::uint8_t target, std::istream& arguments);
     void show_mission(std::uint8_t target);
     void submit(std::string_view verb, std::istream& arguments);
-    void report(const CommandResult& result) const;
 
     const Telemetry& telemetry_;
-    CommandClient& command_client_;
-    MissionClient& mission_client_;
+    PlanExecutor& executor_;
+    MissionService& missions_;
     VehicleRegistry& vehicles_;
     Log log_;
     Now now_;
@@ -104,10 +103,9 @@ private:
 
 }  // namespace
 
-ConsoleImpl::ConsoleImpl(const Telemetry& telemetry, CommandClient& command_client,
-                 MissionClient& mission_client, VehicleRegistry& vehicles, Log log, Now now)
-    : telemetry_(telemetry), command_client_(command_client), mission_client_(mission_client),
-      vehicles_(vehicles),
+ConsoleImpl::ConsoleImpl(const Telemetry& telemetry, PlanExecutor& executor,
+                         MissionService& missions, VehicleRegistry& vehicles, Log log, Now now)
+    : telemetry_(telemetry), executor_(executor), missions_(missions), vehicles_(vehicles),
       log_(std::move(log)), now_(std::move(now)) {}
 
 std::string ConsoleImpl::status() const {
@@ -148,28 +146,12 @@ void ConsoleImpl::mission(std::istream& arguments) {
         log_("no vehicle link");
         return;
     }
-    if (mission_client_.busy()) {
+    if (missions_.busy()) {
         log_("a mission transfer is already in progress");
         return;
     }
     if (subcommand == "square") {
-        const SquareSpec specification =
-            vehicles_.get(telemetry_.state().mav_type)->square_spec();
-        float side = specification.side_m;
-        float height = specification.height_m;
-        arguments >> side >> height;
-        if (side < 5.0F || side > 500.0F || height < specification.min_height_m ||
-            height > specification.max_height_m) {
-            log_("side must be 5-500 m and " + std::string(specification.height_word) + " " +
-                 std::to_string(static_cast<int>(specification.min_height_m)) + "-" +
-                 std::to_string(static_cast<int>(specification.max_height_m)) + " m");
-            return;
-        }
-        if (telemetry_.state().gps_fix_type < GPS_FIX_TYPE_3D_FIX) {
-            log_("no 3D GPS fix: can't place a mission around the vehicle");
-            return;
-        }
-        upload_square(*target, side, height);
+        upload_square(*target, arguments);
     } else if (subcommand == "show") {
         show_mission(*target);
     } else if (subcommand == "fly") {
@@ -179,87 +161,50 @@ void ConsoleImpl::mission(std::istream& arguments) {
     }
 }
 
-void ConsoleImpl::upload_square(std::uint8_t target, float side_m, float height_m) {
+void ConsoleImpl::upload_square(std::uint8_t target, std::istream& arguments) {
     const auto& state = telemetry_.state();
-    const auto vehicle = vehicles_.get(state.mav_type);
-    auto items = vehicle->square(state.latitude_deg, state.longitude_deg, side_m, height_m);
-    log_("uploading square mission: " + std::to_string(items.size()) + " items, " +
-         std::to_string(static_cast<int>(side_m)) + " m side, " +
-         std::to_string(static_cast<int>(height_m)) + " m " + vehicle->square_spec().height_word);
-    mission_client_.upload(target, MAV_COMP_ID_AUTOPILOT1, items,
-        [this, target, items](const MissionResult& result) {
-            log_("mission upload: " + to_string(result));
-            if (result.outcome != MissionOutcome::Success) {
-                return;
+    MissionPlan plan = vehicles_.get(state.mav_type)->plan_square(arguments, state);
+    if (!plan.refusal.empty()) {
+        log_(plan.refusal);
+        return;
+    }
+    log_("uploading square mission: " + plan.description);
+    missions_.upload_and_verify(
+        target, std::move(plan.items),
+        [this](const MissionResult& result) { log_("mission upload: " + to_string(result)); },
+        [this](const MissionService::Verification& verification) {
+            if (verification.read_back.outcome != MissionOutcome::Success) {
+                log_("mission verify: read-back " + to_string(verification.read_back));
+            } else if (verification.mismatch) {
+                log_("mission verify: MISMATCH - " + *verification.mismatch);
+            } else {
+                log_("mission verify: read back " + std::to_string(verification.item_count) +
+                     " items, all match");
             }
-            // Read it back and check the vehicle stored what we sent.
-            mission_client_.download(target, MAV_COMP_ID_AUTOPILOT1,
-                [this, items](const MissionResult& download_result, const std::vector<MissionItem>& back) {
-                    if (download_result.outcome != MissionOutcome::Success) {
-                        log_("mission verify: read-back " + to_string(download_result));
-                    } else if (const auto difference = mission::compare(items, back)) {
-                        log_("mission verify: MISMATCH - " + *difference);
-                    } else {
-                        log_("mission verify: read back " + std::to_string(back.size()) +
-                             " items, all match");
-                    }
-                },
-                now_());
-        },
-        now_());
+        });
 }
 
 void ConsoleImpl::show_mission(std::uint8_t target) {
-    mission_client_.download(target, MAV_COMP_ID_AUTOPILOT1,
-        [this](const MissionResult& result, const std::vector<MissionItem>& items) {
+    missions_.download(
+        target, [this](const MissionResult& result, const std::vector<MissionItem>& items) {
             log_("mission download: " + to_string(result));
             for (std::size_t index = 0; index < items.size(); ++index) {
                 log_("  " + std::to_string(index) + (index == 0 ? " (home) " : "        ") +
                      mission::describe(items[index]));
             }
-        },
-        now_());
+        });
 }
 
-// Asks the vehicle for the plan, then logs why it was refused or sends it. Steps that depend on
-// each other go as one sequence: CommandClient cancels the rest if a step fails (no arming after a
-// failed mode change). Nothing is queued without a live link.
 void ConsoleImpl::submit(std::string_view verb, std::istream& arguments) {
     const auto& state = telemetry_.state();
-    Plan plan = vehicles_.get(state.mav_type)->plan_for(verb, arguments, state);
-    if (!plan.refusal.empty()) {
-        log_(plan.refusal);
-        return;
-    }
-    auto& steps = plan.steps;
-    std::string labels;
-    for (const auto& step : steps) {
-        labels += (labels.empty() ? "" : " -> ") + step.label;
-    }
-    const auto now = now_();
-    const auto target = telemetry_.target_system();
-    if (!target || !telemetry_.link_ok(now)) {
-        log_("no vehicle link: " + labels + " not sent");
-        return;
-    }
-    log_("sending " + labels);
-    command_client_.submit_sequence(*target, MAV_COMP_ID_AUTOPILOT1, std::move(steps),
-                                    [this](const CommandResult& result) { report(result); }, now);
+    executor_.execute(vehicles_.get(state.mav_type)->plan_for(verb, arguments, state));
 }
 
-void ConsoleImpl::report(const CommandResult& result) const {
-    std::string text = result.command.label + ": " + to_string(result.outcome);
-    if (result.attempts > 1) {
-        text += " (" + std::to_string(result.attempts) + " attempts)";
-    }
-    log_(text);
-}
-
-std::shared_ptr<Console> make_console(const Telemetry& telemetry, CommandClient& command_client,
-                                      MissionClient& mission_client, VehicleRegistry& vehicles,
+std::shared_ptr<Console> make_console(const Telemetry& telemetry, PlanExecutor& executor,
+                                      MissionService& missions, VehicleRegistry& vehicles,
                                       Console::Log log, Console::Now now) {
-    return std::make_shared<ConsoleImpl>(telemetry, command_client, mission_client, vehicles,
-                                         std::move(log), std::move(now));
+    return std::make_shared<ConsoleImpl>(telemetry, executor, missions, vehicles, std::move(log),
+                                         std::move(now));
 }
 
 }  // namespace gcs

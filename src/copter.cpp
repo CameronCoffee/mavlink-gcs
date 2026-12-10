@@ -50,7 +50,7 @@ Plan Copter::plan_movement(std::string_view verb, std::istream& arguments,
     return {{}, std::string(verb) + " is not a copter command"};
 }
 
-SquareSpec Copter::square_spec() const {
+SquareSettings Copter::square_settings() const {
     return {"square mission", "altitude", 40.0F, 15.0F, 5.0F, 100.0F};
 }
 
