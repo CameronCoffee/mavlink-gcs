@@ -29,16 +29,17 @@ std::string Copter::mode_name(std::uint32_t custom_mode) const {
 
 const char* Copter::height_label() const { return "alt"; }
 
-float Copter::height(float rel_alt_m) const { return rel_alt_m; }
+float Copter::height(float relative_altitude_m) const { return relative_altitude_m; }
 
-Plan Copter::command(std::string_view verb, std::istream& args, const VehicleState& s) const {
+Plan Copter::plan_movement(std::string_view verb, std::istream& arguments,
+                           const VehicleState& state) const {
     if (verb == "takeoff") {
         float altitude = 10.0F;
-        args >> altitude;
+        arguments >> altitude;
         if (altitude < 1.0F || altitude > 100.0F) {
             return {{}, "takeoff altitude must be 1-100 m"};
         }
-        return {plan::takeoff(s, altitude), ""};
+        return {plan::takeoff(state, altitude), ""};
     }
     if (verb == "land") {
         return {{set_mode(copter_mode::kLand)}, ""};
@@ -46,16 +47,16 @@ Plan Copter::command(std::string_view verb, std::istream& args, const VehicleSta
     if (verb == "rtl") {
         return {{set_mode(copter_mode::kRtl)}, ""};
     }
-    return {{}, std::string(verb) + " is a submarine command"};
+    return {{}, std::string(verb) + " is not a copter command"};
 }
 
 SquareSpec Copter::square_spec() const {
     return {"square mission", "altitude", 40.0F, 15.0F, 5.0F, 100.0F};
 }
 
-std::vector<MissionItem> Copter::square(double lat_deg, double lon_deg, float side_m,
+std::vector<MissionItem> Copter::square(double latitude_deg, double longitude_deg, float side_m,
                                         float height_m) const {
-    return mission::square(lat_deg, lon_deg, side_m, height_m);
+    return mission::square(latitude_deg, longitude_deg, side_m, height_m);
 }
 
 // A copter lands and disarms itself.
@@ -69,7 +70,5 @@ std::optional<std::string> Copter::height_failure(float max_height_m, float targ
     }
     return std::nullopt;
 }
-
-std::shared_ptr<const Vehicle> CopterFactory::create() const { return std::make_shared<Copter>(); }
 
 }  // namespace gcs

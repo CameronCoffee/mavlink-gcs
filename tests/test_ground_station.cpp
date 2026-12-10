@@ -2,6 +2,7 @@
 
 #include "fake_vehicle.hpp"
 
+#include <memory>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -16,14 +17,17 @@ class GroundStationTest : public ::testing::Test {
 protected:
     gcs::test::FakeVehicle vehicle;
     std::vector<std::string> lines;
-    gcs::VehicleSession session{vehicle, gcs::GroundStation::streams(), [this] { return vehicle.now; }};
-    gcs::VehicleFactoryGenerator vehicles;
-    gcs::GroundStation station{session, "sitl:5760", vehicles, [this](const std::string& l) { lines.push_back(l); },
-                               [this] { return vehicle.now; }};
+    const std::shared_ptr<gcs::VehicleSession> session_owner = gcs::make_vehicle_session(vehicle, gcs::ground_station_streams(), [this] { return vehicle.now; });
+    gcs::VehicleSession& session = *session_owner;
+    const std::shared_ptr<gcs::VehicleRegistry> vehicles_owner = gcs::make_vehicle_registry();
+    gcs::VehicleRegistry& vehicles = *vehicles_owner;
+    const std::shared_ptr<gcs::GroundStation> station_owner = gcs::make_ground_station(session, "sitl:5760", vehicles, [this](const std::string& line) { lines.push_back(line); },
+                               [this] { return vehicle.now; });
+    gcs::GroundStation& station = *station_owner;
 
     int logged(const std::string& text) const {
-        return static_cast<int>(std::count_if(lines.begin(), lines.end(), [&](const std::string& l) {
-            return l.find(text) != std::string::npos;
+        return static_cast<int>(std::count_if(lines.begin(), lines.end(), [&](const std::string& line) {
+            return line.find(text) != std::string::npos;
         }));
     }
 };

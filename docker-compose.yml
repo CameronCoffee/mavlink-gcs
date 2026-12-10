@@ -1,6 +1,8 @@
 services:
   sitl:
-    build: ./sim
+    build:
+      context: ./sim
+      dockerfile: copter.Dockerfile
     image: mavlink-gcs/ardupilot-sitl:copter-4.5
     container_name: sitl
     # Published on localhost only: MAVLink is unauthenticated and unencrypted by default, so keep the

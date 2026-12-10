@@ -2,6 +2,7 @@
 #include "gcs/copter.hpp"
 #include "test_support.hpp"
 
+#include <memory>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -29,37 +30,38 @@ protected:
     std::vector<mavlink_command_long_t> sent;
     std::vector<CommandResult> results;
     Clock::time_point now = Clock::now();
-    CommandClient client{[this](const mavlink_command_long_t& c) {
-                             sent.push_back(c);
+    const std::shared_ptr<CommandClient> client_owner = gcs::make_command_client([this](const mavlink_command_long_t& command) {
+                             sent.push_back(command);
                              return true;
                          },
-                         CommandClient::Options{1500ms, 3, 10000ms}};
+                         CommandClient::Options{1500ms, 3, 10000ms});
+    CommandClient& client = *client_owner;
 
-    void submit(gcs::Command c) {
-        client.submit(kVehicle, kAutopilot, std::move(c),
-                      [this](const CommandResult& r) { results.push_back(r); }, now);
+    void submit(gcs::Command command) {
+        client.submit(kVehicle, kAutopilot, std::move(command),
+                      [this](const CommandResult& result) { results.push_back(result); }, now);
     }
 
     void submit_sequence(std::vector<gcs::Command> steps) {
         client.submit_sequence(kVehicle, kAutopilot, std::move(steps),
-                               [this](const CommandResult& r) { results.push_back(r); }, now);
+                               [this](const CommandResult& result) { results.push_back(result); }, now);
     }
 
     void ack(std::uint16_t command, std::uint8_t result, std::uint8_t from = kVehicle) {
-        mavlink_message_t msg{};
-        mavlink_msg_command_ack_pack_chan(from, kAutopilot, MAVLINK_COMM_1, &msg, command, result,
+        mavlink_message_t message{};
+        mavlink_msg_command_ack_pack_chan(from, kAutopilot, MAVLINK_COMM_1, &message, command, result,
                                           0, 0, 255, MAV_COMP_ID_MISSIONPLANNER);
-        client.handle(msg, now);
+        client.handle(message, now);
     }
 
-    void advance(std::chrono::milliseconds d) {
-        now += d;
+    void advance(std::chrono::milliseconds duration) {
+        now += duration;
         client.tick(now);
     }
 
     // Copies out of the packed struct (see test_support.hpp).
-    std::uint16_t sent_command(std::size_t i) const { return sent.at(i).command; }
-    int sent_confirmation(std::size_t i) const { return sent.at(i).confirmation; }
+    std::uint16_t sent_command(std::size_t index) const { return sent.at(index).command; }
+    int sent_confirmation(std::size_t index) const { return sent.at(index).confirmation; }
 };
 
 }  // namespace
@@ -155,9 +157,9 @@ TEST_F(CommandClientTest, QueuedCommandsAreSentInOrderEachAfterThePreviousComple
 
 TEST_F(CommandClientTest, CancellingFromAFailureCallbackStopsTheRestOfASequenceBeingSent) {
     client.submit(kVehicle, kAutopilot, gcs::cmd::set_mode(4, "GUIDED"),
-                  [this](const CommandResult& r) {
-                      results.push_back(r);
-                      if (r.outcome != CommandOutcome::Accepted) {
+                  [this](const CommandResult& result) {
+                      results.push_back(result);
+                      if (result.outcome != CommandOutcome::Accepted) {
                           client.cancel_all();
                       }
                   },
@@ -190,8 +192,8 @@ TEST_F(CommandClientTest, SequenceSendsEachStepAfterThePreviousIsAccepted) {
 
     ack(MAV_CMD_NAV_TAKEOFF, MAV_RESULT_ACCEPTED);
     ASSERT_EQ(results.size(), 3U);
-    for (const auto& r : results) {
-        EXPECT_EQ(r.outcome, CommandOutcome::Accepted) << r.command.label;
+    for (const auto& result : results) {
+        EXPECT_EQ(result.outcome, CommandOutcome::Accepted) << result.command.label;
     }
     EXPECT_FALSE(client.busy());
 }
@@ -255,8 +257,8 @@ TEST_F(CommandClientTest, CancelAllStopsEverySequence) {
     client.cancel_all();
     EXPECT_EQ(sent.size(), 1U);
     ASSERT_EQ(results.size(), 3U);
-    for (const auto& r : results) {
-        EXPECT_EQ(r.outcome, CommandOutcome::Cancelled) << r.command.label;
+    for (const auto& result : results) {
+        EXPECT_EQ(result.outcome, CommandOutcome::Cancelled) << result.command.label;
     }
     EXPECT_FALSE(client.busy());
 }
@@ -289,15 +291,15 @@ INSTANTIATE_TEST_SUITE_P(
                       std::pair{std::uint8_t{MAV_RESULT_TEMPORARILY_REJECTED},
                                 CommandOutcome::TemporarilyRejected}),
     // Readable test names: .../Denied, .../TemporarilyRejected
-    [](const ::testing::TestParamInfo<CommandResultMapping::ParamType>& info) {
+    [](const ::testing::TestParamInfo<CommandResultMapping::ParamType>& param_info) {
         std::string name;
         bool upper = true;
-        for (const char c : gcs::to_string(info.param.second)) {
-            if (std::isalnum(static_cast<unsigned char>(c)) == 0) {
+        for (const char command : gcs::to_string(param_info.param.second)) {
+            if (std::isalnum(static_cast<unsigned char>(command)) == 0) {
                 upper = true;
                 continue;
             }
-            name += upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+            name += upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(command))) : command;
             upper = false;
         }
         return name;
@@ -308,7 +310,8 @@ TEST(CommandClientSender, FailedSendIsTreatedAsALostPacketAndRetried) {
     ::testing::MockFunction<bool(const mavlink_command_long_t&)> sender;
     EXPECT_CALL(sender, Call(_)).Times(2).WillOnce(Return(false)).WillOnce(Return(true));
 
-    CommandClient client(sender.AsStdFunction(), CommandClient::Options{1500ms, 3, 10000ms});
+    const std::shared_ptr<CommandClient> client_owner = gcs::make_command_client(sender.AsStdFunction(), CommandClient::Options{1500ms, 3, 10000ms});
+    CommandClient& client = *client_owner;
     auto now = Clock::now();
     client.submit(kVehicle, kAutopilot, gcs::cmd::arm(), nullptr, now);
     client.tick(now + 1500ms);  // the failed first send is resent on timeout
@@ -316,15 +319,15 @@ TEST(CommandClientSender, FailedSendIsTreatedAsALostPacketAndRetried) {
 }
 
 TEST(CommandBuilders, SetTheDocumentedParameters) {
-    EXPECT_EQ(gcs::cmd::arm().params[0], 1.0F);
-    EXPECT_EQ(gcs::cmd::disarm().params[0], 0.0F);
+    EXPECT_EQ(gcs::cmd::arm().parameters[0], 1.0F);
+    EXPECT_EQ(gcs::cmd::disarm().parameters[0], 0.0F);
     const auto takeoff = gcs::cmd::takeoff(15);
     EXPECT_EQ(takeoff.id, MAV_CMD_NAV_TAKEOFF);
-    EXPECT_EQ(takeoff.params[6], 15.0F);
+    EXPECT_EQ(takeoff.parameters[6], 15.0F);
     const auto mode = gcs::cmd::set_mode(6, "RTL");
     EXPECT_EQ(mode.id, MAV_CMD_DO_SET_MODE);
-    EXPECT_EQ(mode.params[0], static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED));
-    EXPECT_EQ(mode.params[1], 6.0F);
+    EXPECT_EQ(mode.parameters[0], static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED));
+    EXPECT_EQ(mode.parameters[1], 6.0F);
     EXPECT_EQ(mode.label, "mode RTL");
     EXPECT_EQ(gcs::cmd::mission_start().id, MAV_CMD_MISSION_START);
 }

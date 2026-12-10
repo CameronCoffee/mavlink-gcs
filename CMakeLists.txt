@@ -51,7 +51,7 @@ target_link_libraries(gcs PRIVATE gcs_core)
 target_compile_options(gcs PRIVATE -Wall -Wextra -Wpedantic)
 
 # End-to-end flight test against a live vehicle (run by CI against ArduPilot SITL).
-add_executable(flight_test tools/flight_test.cpp)
+add_executable(flight_test e2e/flight_test_main.cpp)
 target_link_libraries(flight_test PRIVATE gcs_core)
 target_compile_options(flight_test PRIVATE -Wall -Wextra -Wpedantic)
 

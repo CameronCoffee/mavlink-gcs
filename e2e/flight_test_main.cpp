@@ -25,18 +25,18 @@ void print_line(double elapsed_s, const std::string& text) {
     std::fflush(stdout);
 }
 
-void print_summary(const gcs::FlightTest::Summary& s, std::uint32_t parse_errors, double elapsed_s,
+void print_summary(const gcs::FlightTest::Summary& summary, std::uint32_t parse_errors, double elapsed_s,
                    bool passed) {
     std::printf("\n--------------------------------------------------\n");
-    std::printf(" items reached : %d of %zu\n", s.items_reached, s.items_total);
-    std::printf(" max %-10s: %.1f m\n", s.height_word.c_str(), s.max_height_m);
-    std::printf(" arm attempts  : %d\n", s.arm_attempts);
+    std::printf(" items reached : %d of %zu\n", summary.items_reached, summary.items_total);
+    std::printf(" max %-10s: %.1f m\n", summary.height_word.c_str(), summary.max_height_m);
+    std::printf(" arm attempts  : %d\n", summary.arm_attempts);
     std::printf(" parse errors  : %u\n", parse_errors);
     std::printf(" elapsed       : %.1f s\n", elapsed_s);
     if (passed) {
         std::printf(" RESULT        : PASS\n");
     } else {
-        std::printf(" RESULT        : FAIL - %s\n", s.failure.c_str());
+        std::printf(" RESULT        : FAIL - %s\n", summary.failure.c_str());
     }
 }
 
@@ -49,20 +49,21 @@ int main(int argc, char** argv) {
 
     const auto start = Clock::now();
     const auto log = [start](const std::string& text) { print_line(seconds_since(start), text); };
-    gcs::TcpTransport tcp(host, port);
-    gcs::VehicleSession session(tcp, gcs::FlightTest::streams());
-    gcs::VehicleFactoryGenerator vehicles;
-    gcs::FlightTest test(session, host + ":" + std::to_string(port), timeout, vehicles, log);
+    const auto tcp = gcs::make_tcp_connection(host, port);
+    const auto session = gcs::make_vehicle_session(*tcp, gcs::flight_test_streams());
+    const auto vehicles = gcs::make_vehicle_registry();
+    const auto test = gcs::make_flight_test(*session, host + ":" + std::to_string(port), timeout,
+                                            *vehicles, log);
 
     auto result = gcs::FlightTest::Result::Running;
     while (result == gcs::FlightTest::Result::Running) {
-        result = test.step();
-        if (test.retry_later()) {
+        result = test->step();
+        if (test->retry_later()) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     }
 
     const bool passed = result == gcs::FlightTest::Result::Passed;
-    print_summary(test.summary(), session.parse_errors(), seconds_since(start), passed);
+    print_summary(test->summary(), session->parse_errors(), seconds_since(start), passed);
     return passed ? 0 : 1;
 }

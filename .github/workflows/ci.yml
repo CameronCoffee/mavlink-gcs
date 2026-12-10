@@ -39,6 +39,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: sim
+          file: sim/copter.Dockerfile
           load: true
           tags: mavlink-gcs/ardupilot-sitl:copter-4.5
           cache-from: type=gha,scope=sitl

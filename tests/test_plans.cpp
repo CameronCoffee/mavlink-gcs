@@ -11,10 +11,10 @@ using Steps = std::vector<std::string>;
 namespace {
 
 gcs::VehicleState vehicle(bool armed, std::uint32_t custom_mode) {
-    gcs::VehicleState s;
-    s.armed = armed;
-    s.custom_mode = custom_mode;
-    return s;
+    gcs::VehicleState state;
+    state.armed = armed;
+    state.custom_mode = custom_mode;
+    return state;
 }
 
 // Step labels, for readable expectations: {"mode GUIDED", "arm", "takeoff to 10 m"}.
@@ -58,7 +58,7 @@ TEST(Plans, TakeoffWhenArmedInAnotherModeChangesModeButDoesNotArmAgain) {
 TEST(Plans, TakeoffWhenArmedInGuidedIsJustTakeoffToTheGivenAltitude) {
     const auto steps = gcs::plan::takeoff(vehicle(true, mode::kGuided), 25);
     EXPECT_EQ(labels(steps), (Steps{"takeoff to 25 m"}));
-    EXPECT_FLOAT_EQ(steps[0].params[6], 25.0F);  // param7 = altitude
+    EXPECT_FLOAT_EQ(steps[0].parameters[6], 25.0F);  // param7 = altitude
 }
 
 TEST(Plans, FlyMissionFromTheGroundArmsInGuidedThenSwitchesToAuto) {

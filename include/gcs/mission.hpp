@@ -2,6 +2,7 @@
 
 #include "gcs/mavlink.hpp"
 
+#include <memory>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -16,25 +17,25 @@ namespace gcs {
 struct MissionItem {
     std::uint16_t command = MAV_CMD_NAV_WAYPOINT;
     std::uint8_t frame = MAV_FRAME_GLOBAL_RELATIVE_ALT_INT;
-    std::array<float, 4> params{};
-    std::int32_t lat_e7 = 0;
-    std::int32_t lon_e7 = 0;
-    float alt_m = 0.0F;
+    std::array<float, 4> parameters{};
+    std::int32_t latitude_e7 = 0;
+    std::int32_t longitude_e7 = 0;
+    float altitude_m = 0.0F;
     std::uint8_t autocontinue = 1;
 };
 
 namespace mission {
-MissionItem waypoint(double lat_deg, double lon_deg, float alt_m, float hold_s = 0.0F);
-MissionItem takeoff(float alt_m);
+MissionItem waypoint(double latitude_deg, double longitude_deg, float altitude_m, float hold_s = 0.0F);
+MissionItem takeoff(float altitude_m);
 MissionItem return_to_launch();
 
 // A square of side_m metres around (lat, lon): ArduPilot home placeholder (item 0),
 // takeoff, the four corners, then return to launch.
-std::vector<MissionItem> square(double lat_deg, double lon_deg, float side_m, float alt_m);
+std::vector<MissionItem> square(double latitude_deg, double longitude_deg, float side_m, float altitude_m);
 
 // The underwater square for ArduSub: home placeholder (item 0), the four corners at depth_m
 // below the surface, then surface at the last corner. No takeoff or return-to-launch items.
-std::vector<MissionItem> dive_square(double lat_deg, double lon_deg, float side_m, float depth_m);
+std::vector<MissionItem> dive_square(double latitude_deg, double longitude_deg, float side_m, float depth_m);
 
 // Compares an uploaded mission with one read back from the vehicle. Item 0 is skipped
 // (ArduPilot replaces it with the actual home position) and INT/non-INT frames are treated
@@ -77,59 +78,25 @@ public:
         int max_retries = 4;
     };
 
-    MissionClient(std::uint8_t system_id, std::uint8_t component_id, mavlink_channel_t channel,
-                  Sender sender)
-        : MissionClient(system_id, component_id, channel, std::move(sender), Options{}) {}
-    MissionClient(std::uint8_t system_id, std::uint8_t component_id, mavlink_channel_t channel,
-                  Sender sender, Options options);
+    virtual ~MissionClient() = default;
 
     // Return false (and do nothing) if a transfer is already in progress.
-    bool upload(std::uint8_t target_system, std::uint8_t target_component,
-                std::vector<MissionItem> items, UploadCallback on_done, Clock::time_point now);
-    bool download(std::uint8_t target_system, std::uint8_t target_component,
-                  DownloadCallback on_done, Clock::time_point now);
+    virtual bool upload(std::uint8_t target_system, std::uint8_t target_component,
+                        std::vector<MissionItem> items, UploadCallback on_done,
+                        Clock::time_point now) = 0;
+    virtual bool download(std::uint8_t target_system, std::uint8_t target_component,
+                          DownloadCallback on_done, Clock::time_point now) = 0;
 
-    void handle(const mavlink_message_t& msg, Clock::time_point now);
-    void tick(Clock::time_point now);
-    void cancel();
+    virtual void handle(const mavlink_message_t& message, Clock::time_point now) = 0;
+    virtual void tick(Clock::time_point now) = 0;
+    virtual void cancel() = 0;
 
-    bool busy() const { return state_ != State::Idle; }
-
-private:
-    enum class State { Idle, Uploading, Downloading };
-
-    void on_request(const mavlink_message_t& msg, std::uint16_t seq, std::uint8_t mission_type,
-                    Clock::time_point now);
-    void on_ack(const mavlink_mission_ack_t& ack);
-    void on_count(const mavlink_mission_count_t& count, Clock::time_point now);
-    void on_item(const mavlink_mission_item_int_t& item, Clock::time_point now);
-
-    void send_count();
-    void send_item(std::uint16_t seq);
-    void send_request_list();
-    void send_request(std::uint16_t seq);
-    void send_ack(std::uint8_t result);
-    void resend_last();
-    void arm_timer(Clock::time_point now);
-    void finish(MissionResult result);
-
-    std::uint8_t system_id_;
-    std::uint8_t component_id_;
-    mavlink_channel_t channel_;
-    Sender sender_;
-    Options options_;
-
-    State state_ = State::Idle;
-    std::uint8_t target_system_ = 0;
-    std::uint8_t target_component_ = 0;
-    std::vector<MissionItem> items_;
-    std::optional<std::uint16_t> download_count_;  // set once the vehicle has told us
-    std::uint16_t next_seq_ = 0;                   // download: next item we need
-    mavlink_message_t last_sent_{};
-    int retries_ = 0;
-    Clock::time_point deadline_{};
-    UploadCallback on_upload_;
-    DownloadCallback on_download_;
+    virtual bool busy() const = 0;
 };
+
+std::shared_ptr<MissionClient> make_mission_client(std::uint8_t system_id, std::uint8_t component_id,
+                                                   mavlink_channel_t channel,
+                                                   MissionClient::Sender sender,
+                                                   MissionClient::Options options = {});
 
 }  // namespace gcs

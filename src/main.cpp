@@ -33,9 +33,9 @@ std::atomic<bool> g_stop{false};
 void on_signal(int /*signal*/) { g_stop = true; }
 
 void print_line(const std::string& text) {
-    const std::time_t t = std::time(nullptr);
+    const std::time_t current_time = std::time(nullptr);
     char stamp[16];
-    std::strftime(stamp, sizeof stamp, "%H:%M:%S", std::localtime(&t));
+    std::strftime(stamp, sizeof stamp, "%H:%M:%S", std::localtime(&current_time));
     std::printf("[%s] %s\n", stamp, text.c_str());
     std::fflush(stdout);
 }
@@ -78,25 +78,26 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
-    gcs::TcpTransport tcp(host, port);
-    gcs::VehicleSession session(tcp, gcs::GroundStation::streams());
-    gcs::VehicleFactoryGenerator vehicles;
-    gcs::GroundStation station(session, host + ":" + std::to_string(port), vehicles, print_line);
+    const auto tcp = gcs::make_tcp_connection(host, port);
+    const auto session = gcs::make_vehicle_session(*tcp, gcs::ground_station_streams());
+    const auto vehicles = gcs::make_vehicle_registry();
+    const auto station = gcs::make_ground_station(*session, host + ":" + std::to_string(port),
+                                                  *vehicles, print_line);
     ConsoleInput input;
 
     print_line("type 'help' for commands");
 
-    while (!g_stop && !station.quit_requested()) {
-        if (!station.step()) {
+    while (!g_stop && !station->quit_requested()) {
+        if (!station->step()) {
             std::this_thread::sleep_for(2s);
             continue;
         }
         std::string line;
-        while (!station.quit_requested() && input.next(line)) {
-            station.execute(line);
+        while (!station->quit_requested() && input.next(line)) {
+            station->execute(line);
         }
     }
 
-    print_line("stopped (parse errors: " + std::to_string(session.parse_errors()) + ")");
+    print_line("stopped (parse errors: " + std::to_string(session->parse_errors()) + ")");
     return 0;
 }

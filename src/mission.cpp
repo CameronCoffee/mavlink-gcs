@@ -25,20 +25,20 @@ std::uint8_t normalise_frame(std::uint8_t frame) {
 
 }  // namespace
 
-MissionItem waypoint(double lat_deg, double lon_deg, float alt_m, float hold_s) {
+MissionItem waypoint(double latitude_deg, double longitude_deg, float altitude_m, float hold_s) {
     MissionItem item;
     item.command = MAV_CMD_NAV_WAYPOINT;
-    item.params = {hold_s, 0, 0, 0};
-    item.lat_e7 = to_e7(lat_deg);
-    item.lon_e7 = to_e7(lon_deg);
-    item.alt_m = alt_m;
+    item.parameters = {hold_s, 0, 0, 0};
+    item.latitude_e7 = to_e7(latitude_deg);
+    item.longitude_e7 = to_e7(longitude_deg);
+    item.altitude_m = altitude_m;
     return item;
 }
 
-MissionItem takeoff(float alt_m) {
+MissionItem takeoff(float altitude_m) {
     MissionItem item;
     item.command = MAV_CMD_NAV_TAKEOFF;
-    item.alt_m = alt_m;
+    item.altitude_m = altitude_m;
     return item;
 }
 
@@ -48,31 +48,31 @@ MissionItem return_to_launch() {
     return item;
 }
 
-std::vector<MissionItem> square(double lat_deg, double lon_deg, float side_m, float alt_m) {
-    constexpr double kMetresPerDegreeLat = 111'320.0;
+std::vector<MissionItem> square(double latitude_deg, double longitude_deg, float side_m, float altitude_m) {
+    constexpr double kMetresPerDegreeLatitude = 111'320.0;
     const double half = side_m / 2.0;
-    const double dlat = half / kMetresPerDegreeLat;
-    const double dlon = half / (kMetresPerDegreeLat * std::cos(lat_deg * std::numbers::pi / 180.0));
+    const double delta_latitude_deg = half / kMetresPerDegreeLatitude;
+    const double delta_longitude_deg = half / (kMetresPerDegreeLatitude * std::cos(latitude_deg * std::numbers::pi / 180.0));
 
     std::vector<MissionItem> items;
-    items.push_back(waypoint(lat_deg, lon_deg, 0));  // item 0: home, replaced by ArduPilot
-    items.push_back(takeoff(alt_m));
-    items.push_back(waypoint(lat_deg + dlat, lon_deg - dlon, alt_m));  // NW
-    items.push_back(waypoint(lat_deg + dlat, lon_deg + dlon, alt_m));  // NE
-    items.push_back(waypoint(lat_deg - dlat, lon_deg + dlon, alt_m));  // SE
-    items.push_back(waypoint(lat_deg - dlat, lon_deg - dlon, alt_m));  // SW
+    items.push_back(waypoint(latitude_deg, longitude_deg, 0));  // item 0: home, replaced by ArduPilot
+    items.push_back(takeoff(altitude_m));
+    items.push_back(waypoint(latitude_deg + delta_latitude_deg, longitude_deg - delta_longitude_deg, altitude_m));  // NW
+    items.push_back(waypoint(latitude_deg + delta_latitude_deg, longitude_deg + delta_longitude_deg, altitude_m));  // NE
+    items.push_back(waypoint(latitude_deg - delta_latitude_deg, longitude_deg + delta_longitude_deg, altitude_m));  // SE
+    items.push_back(waypoint(latitude_deg - delta_latitude_deg, longitude_deg - delta_longitude_deg, altitude_m));  // SW
     items.push_back(return_to_launch());
     return items;
 }
 
-std::vector<MissionItem> dive_square(double lat_deg, double lon_deg, float side_m, float depth_m) {
+std::vector<MissionItem> dive_square(double latitude_deg, double longitude_deg, float side_m, float depth_m) {
     // The same corners as square(), with depth as a negative altitude.
-    const auto level = square(lat_deg, lon_deg, side_m, -depth_m);
+    const auto level = square(latitude_deg, longitude_deg, side_m, -depth_m);
     std::vector<MissionItem> items{level[0], level[2], level[3], level[4], level[5]};
     // ArduSub treats NAV_LAND as "come up here": surface under the last corner.
     MissionItem surface = level[5];
     surface.command = MAV_CMD_NAV_LAND;
-    surface.alt_m = 0.0F;
+    surface.altitude_m = 0.0F;
     items.push_back(surface);
     return items;
 }
@@ -83,21 +83,21 @@ std::optional<std::string> compare(const std::vector<MissionItem>& sent,
         return "item count " + std::to_string(read_back.size()) + " read back, " +
                std::to_string(sent.size()) + " sent";
     }
-    for (std::size_t i = 1; i < sent.size(); ++i) {
-        const auto& a = sent[i];
-        const auto& b = read_back[i];
-        bool same = a.command == b.command;
+    for (std::size_t index = 1; index < sent.size(); ++index) {
+        const auto& sent_item = sent[index];
+        const auto& read_item = read_back[index];
+        bool same = sent_item.command == read_item.command;
         // Return-to-launch has no position: the vehicle may store its frame and
         // coordinates however it likes, so only the command itself is compared.
-        if (same && a.command != MAV_CMD_NAV_RETURN_TO_LAUNCH) {
-            same = normalise_frame(a.frame) == normalise_frame(b.frame) && a.lat_e7 == b.lat_e7 &&
-                   a.lon_e7 == b.lon_e7 && std::fabs(a.alt_m - b.alt_m) < 0.01F;
+        if (same && sent_item.command != MAV_CMD_NAV_RETURN_TO_LAUNCH) {
+            same = normalise_frame(sent_item.frame) == normalise_frame(read_item.frame) && sent_item.latitude_e7 == read_item.latitude_e7 &&
+                   sent_item.longitude_e7 == read_item.longitude_e7 && std::fabs(sent_item.altitude_m - read_item.altitude_m) < 0.01F;
         }
         if (!same) {
-            const auto raw = [](const MissionItem& m) {
-                return describe(m) + " [frame " + std::to_string(m.frame) + "]";
+            const auto raw = [](const MissionItem& item) {
+                return describe(item) + " [frame " + std::to_string(item.frame) + "]";
             };
-            return "item " + std::to_string(i) + ": sent " + raw(a) + ", read back " + raw(b);
+            return "item " + std::to_string(index) + ": sent " + raw(sent_item) + ", read back " + raw(read_item);
         }
     }
     return std::nullopt;
@@ -107,11 +107,11 @@ std::string describe(const MissionItem& item) {
     char text[128];
     switch (item.command) {
     case MAV_CMD_NAV_WAYPOINT:
-        std::snprintf(text, sizeof text, "WAYPOINT %.6f,%.6f alt %.1f m", item.lat_e7 / 1e7,
-                      item.lon_e7 / 1e7, item.alt_m);
+        std::snprintf(text, sizeof text, "WAYPOINT %.6f,%.6f alt %.1f m", item.latitude_e7 / 1e7,
+                      item.longitude_e7 / 1e7, item.altitude_m);
         break;
     case MAV_CMD_NAV_TAKEOFF:
-        std::snprintf(text, sizeof text, "TAKEOFF alt %.1f m", item.alt_m);
+        std::snprintf(text, sizeof text, "TAKEOFF alt %.1f m", item.altitude_m);
         break;
     case MAV_CMD_NAV_RETURN_TO_LAUNCH:
         std::snprintf(text, sizeof text, "RETURN_TO_LAUNCH");
@@ -121,7 +121,7 @@ std::string describe(const MissionItem& item) {
         break;
     default:
         std::snprintf(text, sizeof text, "CMD %u %.6f,%.6f alt %.1f m", item.command,
-                      item.lat_e7 / 1e7, item.lon_e7 / 1e7, item.alt_m);
+                      item.latitude_e7 / 1e7, item.longitude_e7 / 1e7, item.altitude_m);
         break;
     }
     return text;
@@ -146,12 +146,68 @@ std::string to_string(const MissionResult& result) {
     return text;
 }
 
-MissionClient::MissionClient(std::uint8_t system_id, std::uint8_t component_id,
+namespace {
+
+class MissionClientImpl final : public MissionClient {
+public:
+    MissionClientImpl(std::uint8_t system_id, std::uint8_t component_id, mavlink_channel_t channel,
+                      Sender sender, Options options);
+
+    bool upload(std::uint8_t target_system, std::uint8_t target_component,
+                std::vector<MissionItem> items, UploadCallback on_done,
+                Clock::time_point now) override;
+    bool download(std::uint8_t target_system, std::uint8_t target_component,
+                  DownloadCallback on_done, Clock::time_point now) override;
+    void handle(const mavlink_message_t& message, Clock::time_point now) override;
+    void tick(Clock::time_point now) override;
+    void cancel() override;
+    bool busy() const override { return state_ != State::Idle; }
+
+private:
+    enum class State { Idle, Uploading, Downloading };
+
+    void on_request(const mavlink_message_t& message, std::uint16_t sequence_number,
+                    std::uint8_t mission_type, Clock::time_point now);
+    void on_ack(const mavlink_mission_ack_t& acknowledgement);
+    void on_count(const mavlink_mission_count_t& count, Clock::time_point now);
+    void on_item(const mavlink_mission_item_int_t& item, Clock::time_point now);
+
+    void send_count();
+    void send_item(std::uint16_t sequence_number);
+    void send_request_list();
+    void send_request(std::uint16_t sequence_number);
+    void send_ack(std::uint8_t result);
+    void resend_last();
+    void arm_timer(Clock::time_point now);
+    void finish(MissionResult result);
+
+    std::uint8_t system_id_;
+    std::uint8_t component_id_;
+    mavlink_channel_t channel_;
+    Sender sender_;
+    Options options_;
+
+    State state_ = State::Idle;
+    std::uint8_t target_system_ = 0;
+    std::uint8_t target_component_ = 0;
+    std::vector<MissionItem> items_;
+    std::optional<std::uint16_t> download_count_;  // set once the vehicle has told us
+    std::uint16_t next_sequence_number_ = 0;       // download: next item we need
+    mavlink_message_t last_sent_{};
+    int retries_ = 0;
+    Clock::time_point deadline_{};
+    UploadCallback on_upload_;
+    DownloadCallback on_download_;
+};
+
+}  // namespace
+
+MissionClientImpl::MissionClientImpl(std::uint8_t system_id, std::uint8_t component_id,
                              mavlink_channel_t channel, Sender sender, Options options)
     : system_id_(system_id), component_id_(component_id), channel_(channel),
       sender_(std::move(sender)), options_(options) {}
 
-bool MissionClient::upload(std::uint8_t target_system, std::uint8_t target_component,
+bool MissionClientImpl::upload(std::uint8_t target_system, std::uint8_t target_component,
                            std::vector<MissionItem> items, UploadCallback on_done,
                            Clock::time_point now) {
     if (busy()) {
@@ -168,7 +224,7 @@ bool MissionClient::upload(std::uint8_t target_system, std::uint8_t target_compo
     return true;
 }
 
-bool MissionClient::download(std::uint8_t target_system, std::uint8_t target_component,
+bool MissionClientImpl::download(std::uint8_t target_system, std::uint8_t target_component,
                              DownloadCallback on_done, Clock::time_point now) {
     if (busy()) {
         return false;
@@ -178,7 +234,7 @@ bool MissionClient::download(std::uint8_t target_system, std::uint8_t target_com
     target_component_ = target_component;
     items_.clear();
     download_count_.reset();
-    next_seq_ = 0;
+    next_sequence_number_ = 0;
     on_download_ = std::move(on_done);
     retries_ = 0;
     send_request_list();
@@ -186,42 +242,42 @@ bool MissionClient::download(std::uint8_t target_system, std::uint8_t target_com
     return true;
 }
 
-void MissionClient::handle(const mavlink_message_t& msg, Clock::time_point now) {
-    if (state_ == State::Idle || msg.sysid != target_system_) {
+void MissionClientImpl::handle(const mavlink_message_t& message, Clock::time_point now) {
+    if (state_ == State::Idle || message.sysid != target_system_) {
         return;
     }
-    switch (msg.msgid) {
+    switch (message.msgid) {
     case MAVLINK_MSG_ID_MISSION_REQUEST_INT: {
-        mavlink_mission_request_int_t r{};
-        mavlink_msg_mission_request_int_decode(&msg, &r);
-        on_request(msg, r.seq, r.mission_type, now);
+        mavlink_mission_request_int_t request{};
+        mavlink_msg_mission_request_int_decode(&message, &request);
+        on_request(message, request.seq, request.mission_type, now);
         break;
     }
     case MAVLINK_MSG_ID_MISSION_REQUEST: {  // deprecated float form: answered the same way
-        mavlink_mission_request_t r{};
-        mavlink_msg_mission_request_decode(&msg, &r);
-        on_request(msg, r.seq, r.mission_type, now);
+        mavlink_mission_request_t request{};
+        mavlink_msg_mission_request_decode(&message, &request);
+        on_request(message, request.seq, request.mission_type, now);
         break;
     }
     case MAVLINK_MSG_ID_MISSION_ACK: {
-        mavlink_mission_ack_t ack{};
-        mavlink_msg_mission_ack_decode(&msg, &ack);
-        if (ack.mission_type == MAV_MISSION_TYPE_MISSION) {
-            on_ack(ack);
+        mavlink_mission_ack_t acknowledgement{};
+        mavlink_msg_mission_ack_decode(&message, &acknowledgement);
+        if (acknowledgement.mission_type == MAV_MISSION_TYPE_MISSION) {
+            on_ack(acknowledgement);
         }
         break;
     }
     case MAVLINK_MSG_ID_MISSION_COUNT: {
-        mavlink_mission_count_t c{};
-        mavlink_msg_mission_count_decode(&msg, &c);
-        if (c.mission_type == MAV_MISSION_TYPE_MISSION) {
-            on_count(c, now);
+        mavlink_mission_count_t mission_count{};
+        mavlink_msg_mission_count_decode(&message, &mission_count);
+        if (mission_count.mission_type == MAV_MISSION_TYPE_MISSION) {
+            on_count(mission_count, now);
         }
         break;
     }
     case MAVLINK_MSG_ID_MISSION_ITEM_INT: {
         mavlink_mission_item_int_t item{};
-        mavlink_msg_mission_item_int_decode(&msg, &item);
+        mavlink_msg_mission_item_int_decode(&message, &item);
         if (item.mission_type == MAV_MISSION_TYPE_MISSION) {
             on_item(item, now);
         }
@@ -232,36 +288,36 @@ void MissionClient::handle(const mavlink_message_t& msg, Clock::time_point now) 
     }
 }
 
-void MissionClient::on_request(const mavlink_message_t& /*msg*/, std::uint16_t seq,
+void MissionClientImpl::on_request(const mavlink_message_t& /*message*/, std::uint16_t sequence_number,
                                std::uint8_t mission_type, Clock::time_point now) {
     if (state_ != State::Uploading || mission_type != MAV_MISSION_TYPE_MISSION) {
         return;
     }
-    if (seq >= items_.size()) {
+    if (sequence_number >= items_.size()) {
         send_ack(MAV_MISSION_INVALID_SEQUENCE);
         finish({MissionOutcome::ProtocolError, MAV_MISSION_INVALID_SEQUENCE,
-                "vehicle requested item " + std::to_string(seq) + " of " +
+                "vehicle requested item " + std::to_string(sequence_number) + " of " +
                     std::to_string(items_.size())});
         return;
     }
-    send_item(seq);
+    send_item(sequence_number);
     retries_ = 0;
     arm_timer(now);
 }
 
-void MissionClient::on_ack(const mavlink_mission_ack_t& ack) {
+void MissionClientImpl::on_ack(const mavlink_mission_ack_t& acknowledgement) {
     if (state_ != State::Uploading) {
         return;
     }
-    if (ack.type == MAV_MISSION_ACCEPTED) {
-        finish({MissionOutcome::Success, ack.type,
+    if (acknowledgement.type == MAV_MISSION_ACCEPTED) {
+        finish({MissionOutcome::Success, acknowledgement.type,
                 std::to_string(items_.size()) + " items accepted"});
     } else {
-        finish({MissionOutcome::Rejected, ack.type, ""});
+        finish({MissionOutcome::Rejected, acknowledgement.type, ""});
     }
 }
 
-void MissionClient::on_count(const mavlink_mission_count_t& count, Clock::time_point now) {
+void MissionClientImpl::on_count(const mavlink_mission_count_t& count, Clock::time_point now) {
     if (state_ != State::Downloading || download_count_) {
         return;  // a repeated COUNT (our REQUEST_LIST was resent) is ignored
     }
@@ -272,38 +328,38 @@ void MissionClient::on_count(const mavlink_mission_count_t& count, Clock::time_p
         finish({MissionOutcome::Success, MAV_MISSION_ACCEPTED, "vehicle has no mission"});
         return;
     }
-    next_seq_ = 0;
-    send_request(next_seq_);
+    next_sequence_number_ = 0;
+    send_request(next_sequence_number_);
     retries_ = 0;
     arm_timer(now);
 }
 
-void MissionClient::on_item(const mavlink_mission_item_int_t& in, Clock::time_point now) {
-    if (state_ != State::Downloading || !download_count_ || in.seq != next_seq_) {
+void MissionClientImpl::on_item(const mavlink_mission_item_int_t& received_item, Clock::time_point now) {
+    if (state_ != State::Downloading || !download_count_ || received_item.seq != next_sequence_number_) {
         return;  // duplicate or unexpected item: our timer re-requests what we need
     }
-    MissionItem& item = items_[next_seq_];
-    item.command = in.command;
-    item.frame = in.frame;
-    item.params = {in.param1, in.param2, in.param3, in.param4};
-    item.lat_e7 = in.x;
-    item.lon_e7 = in.y;
-    item.alt_m = in.z;
-    item.autocontinue = in.autocontinue;
+    MissionItem& item = items_[next_sequence_number_];
+    item.command = received_item.command;
+    item.frame = received_item.frame;
+    item.parameters = {received_item.param1, received_item.param2, received_item.param3, received_item.param4};
+    item.latitude_e7 = received_item.x;
+    item.longitude_e7 = received_item.y;
+    item.altitude_m = received_item.z;
+    item.autocontinue = received_item.autocontinue;
 
-    ++next_seq_;
+    ++next_sequence_number_;
     retries_ = 0;
-    if (next_seq_ == *download_count_) {
+    if (next_sequence_number_ == *download_count_) {
         send_ack(MAV_MISSION_ACCEPTED);
         finish({MissionOutcome::Success, MAV_MISSION_ACCEPTED,
                 std::to_string(items_.size()) + " items read"});
         return;
     }
-    send_request(next_seq_);
+    send_request(next_sequence_number_);
     arm_timer(now);
 }
 
-void MissionClient::tick(Clock::time_point now) {
+void MissionClientImpl::tick(Clock::time_point now) {
     if (state_ == State::Idle || now < deadline_) {
         return;
     }
@@ -318,7 +374,7 @@ void MissionClient::tick(Clock::time_point now) {
     arm_timer(now);
 }
 
-void MissionClient::cancel() {
+void MissionClientImpl::cancel() {
     if (state_ == State::Idle) {
         return;
     }
@@ -329,88 +385,96 @@ void MissionClient::cancel() {
     finish({MissionOutcome::Cancelled, MAV_MISSION_OPERATION_CANCELLED, ""});
 }
 
-void MissionClient::send_count() {
-    mavlink_mission_count_t c{};
-    c.target_system = target_system_;
-    c.target_component = target_component_;
-    c.count = static_cast<std::uint16_t>(items_.size());
-    c.mission_type = MAV_MISSION_TYPE_MISSION;
-    mavlink_msg_mission_count_encode_chan(system_id_, component_id_, channel_, &last_sent_, &c);
+void MissionClientImpl::send_count() {
+    mavlink_mission_count_t mission_count{};
+    mission_count.target_system = target_system_;
+    mission_count.target_component = target_component_;
+    mission_count.count = static_cast<std::uint16_t>(items_.size());
+    mission_count.mission_type = MAV_MISSION_TYPE_MISSION;
+    mavlink_msg_mission_count_encode_chan(system_id_, component_id_, channel_, &last_sent_, &mission_count);
     sender_(last_sent_);
 }
 
-void MissionClient::send_item(std::uint16_t seq) {
-    const MissionItem& item = items_[seq];
-    mavlink_mission_item_int_t m{};
-    m.target_system = target_system_;
-    m.target_component = target_component_;
-    m.seq = seq;
-    m.frame = item.frame;
-    m.command = item.command;
-    m.current = 0;
-    m.autocontinue = item.autocontinue;
-    m.param1 = item.params[0];
-    m.param2 = item.params[1];
-    m.param3 = item.params[2];
-    m.param4 = item.params[3];
-    m.x = item.lat_e7;
-    m.y = item.lon_e7;
-    m.z = item.alt_m;
-    m.mission_type = MAV_MISSION_TYPE_MISSION;
-    mavlink_msg_mission_item_int_encode_chan(system_id_, component_id_, channel_, &last_sent_, &m);
+void MissionClientImpl::send_item(std::uint16_t sequence_number) {
+    const MissionItem& item = items_[sequence_number];
+    mavlink_mission_item_int_t wire_item{};
+    wire_item.target_system = target_system_;
+    wire_item.target_component = target_component_;
+    wire_item.seq = sequence_number;
+    wire_item.frame = item.frame;
+    wire_item.command = item.command;
+    wire_item.current = 0;
+    wire_item.autocontinue = item.autocontinue;
+    wire_item.param1 = item.parameters[0];
+    wire_item.param2 = item.parameters[1];
+    wire_item.param3 = item.parameters[2];
+    wire_item.param4 = item.parameters[3];
+    wire_item.x = item.latitude_e7;
+    wire_item.y = item.longitude_e7;
+    wire_item.z = item.altitude_m;
+    wire_item.mission_type = MAV_MISSION_TYPE_MISSION;
+    mavlink_msg_mission_item_int_encode_chan(system_id_, component_id_, channel_, &last_sent_, &wire_item);
     sender_(last_sent_);
 }
 
-void MissionClient::send_request_list() {
-    mavlink_mission_request_list_t r{};
-    r.target_system = target_system_;
-    r.target_component = target_component_;
-    r.mission_type = MAV_MISSION_TYPE_MISSION;
-    mavlink_msg_mission_request_list_encode_chan(system_id_, component_id_, channel_, &last_sent_, &r);
+void MissionClientImpl::send_request_list() {
+    mavlink_mission_request_list_t request{};
+    request.target_system = target_system_;
+    request.target_component = target_component_;
+    request.mission_type = MAV_MISSION_TYPE_MISSION;
+    mavlink_msg_mission_request_list_encode_chan(system_id_, component_id_, channel_, &last_sent_, &request);
     sender_(last_sent_);
 }
 
-void MissionClient::send_request(std::uint16_t seq) {
-    mavlink_mission_request_int_t r{};
-    r.target_system = target_system_;
-    r.target_component = target_component_;
-    r.seq = seq;
-    r.mission_type = MAV_MISSION_TYPE_MISSION;
-    mavlink_msg_mission_request_int_encode_chan(system_id_, component_id_, channel_, &last_sent_, &r);
+void MissionClientImpl::send_request(std::uint16_t sequence_number) {
+    mavlink_mission_request_int_t request{};
+    request.target_system = target_system_;
+    request.target_component = target_component_;
+    request.seq = sequence_number;
+    request.mission_type = MAV_MISSION_TYPE_MISSION;
+    mavlink_msg_mission_request_int_encode_chan(system_id_, component_id_, channel_, &last_sent_, &request);
     sender_(last_sent_);
 }
 
-void MissionClient::send_ack(std::uint8_t result) {
-    mavlink_mission_ack_t a{};
-    a.target_system = target_system_;
-    a.target_component = target_component_;
-    a.type = result;
-    a.mission_type = MAV_MISSION_TYPE_MISSION;
-    mavlink_message_t msg{};
-    mavlink_msg_mission_ack_encode_chan(system_id_, component_id_, channel_, &msg, &a);
-    sender_(msg);
+void MissionClientImpl::send_ack(std::uint8_t result) {
+    mavlink_mission_ack_t acknowledgement{};
+    acknowledgement.target_system = target_system_;
+    acknowledgement.target_component = target_component_;
+    acknowledgement.type = result;
+    acknowledgement.mission_type = MAV_MISSION_TYPE_MISSION;
+    mavlink_message_t message{};
+    mavlink_msg_mission_ack_encode_chan(system_id_, component_id_, channel_, &message, &acknowledgement);
+    sender_(message);
 }
 
-void MissionClient::resend_last() {
+void MissionClientImpl::resend_last() {
     // Resend the exact same packet. Its sequence number is reused; receivers don't require
     // MAVLink sequence numbers to be unique, they only use them for loss statistics.
     sender_(last_sent_);
 }
 
-void MissionClient::arm_timer(Clock::time_point now) { deadline_ = now + options_.timeout; }
+void MissionClientImpl::arm_timer(Clock::time_point now) { deadline_ = now + options_.timeout; }
 
-void MissionClient::finish(MissionResult result) {
+void MissionClientImpl::finish(MissionResult result) {
     const State finished = state_;
     state_ = State::Idle;
-    auto upload_cb = std::move(on_upload_);
-    auto download_cb = std::move(on_download_);
+    auto upload_callback = std::move(on_upload_);
+    auto download_callback = std::move(on_download_);
     on_upload_ = nullptr;
     on_download_ = nullptr;
-    if (finished == State::Uploading && upload_cb) {
-        upload_cb(result);
-    } else if (finished == State::Downloading && download_cb) {
-        download_cb(result, items_);
+    if (finished == State::Uploading && upload_callback) {
+        upload_callback(result);
+    } else if (finished == State::Downloading && download_callback) {
+        download_callback(result, items_);
     }
+}
+
+std::shared_ptr<MissionClient> make_mission_client(std::uint8_t system_id, std::uint8_t component_id,
+                                                   mavlink_channel_t channel,
+                                                   MissionClient::Sender sender,
+                                                   MissionClient::Options options) {
+    return std::make_shared<MissionClientImpl>(system_id, component_id, channel, std::move(sender),
+                                               options);
 }
 
 }  // namespace gcs

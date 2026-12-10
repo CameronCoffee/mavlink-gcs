@@ -6,6 +6,7 @@
 #include "gcs/telemetry.hpp"
 #include "gcs/transport.hpp"
 
+#include <memory>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -40,34 +41,22 @@ public:
     using Clock = std::chrono::steady_clock;
     using Now = std::function<Clock::time_point()>;
 
-    VehicleSession(Connection& connection, std::vector<StreamRequest> streams, Now now = Clock::now);
-
-    // The clients' send functions capture this object, so it must not be copied.
-    VehicleSession(const VehicleSession&) = delete;
-    VehicleSession& operator=(const VehicleSession&) = delete;
+    virtual ~VehicleSession() = default;
 
     // poll_ms: how long to wait for incoming data.
-    StepReport step(int poll_ms = 50);
+    virtual StepReport step(int poll_ms = 50) = 0;
 
-    bool connected() const { return connection_.connected(); }
-    bool link_ok() const { return telemetry_.link_ok(now_()); }
-    std::uint32_t parse_errors() const { return link_.parse_errors(); }
+    virtual bool connected() const = 0;
+    virtual bool link_ok() const = 0;
+    virtual std::uint32_t parse_errors() const = 0;
 
-    const Telemetry& telemetry() const { return telemetry_; }
-    CommandClient& commands() { return command_client_; }
-    MissionClient& missions() { return mission_client_; }
-
-private:
-    Connection& connection_;
-    std::vector<StreamRequest> streams_;
-    Now now_;
-    MavlinkLink link_;
-    Telemetry telemetry_;
-    CommandClient command_client_;
-    MissionClient mission_client_;
-    Clock::time_point next_heartbeat_;
-    bool streams_requested_ = false;
-    bool link_was_ok_ = false;
+    virtual const Telemetry& telemetry() const = 0;
+    virtual CommandClient& commands() = 0;
+    virtual MissionClient& missions() = 0;
 };
+
+std::shared_ptr<VehicleSession> make_vehicle_session(
+    Connection& connection, std::vector<StreamRequest> streams,
+    VehicleSession::Now now = VehicleSession::Clock::now);
 
 }  // namespace gcs

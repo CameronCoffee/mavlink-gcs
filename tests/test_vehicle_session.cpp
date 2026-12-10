@@ -2,6 +2,7 @@
 
 #include "fake_vehicle.hpp"
 
+#include <memory>
 #include <gtest/gtest.h>
 
 using namespace std::chrono_literals;
@@ -11,15 +12,16 @@ namespace {
 class VehicleSessionTest : public ::testing::Test {
 protected:
     gcs::test::FakeVehicle vehicle;
-    gcs::VehicleSession session{vehicle, {{MAVLINK_MSG_ID_GPS_RAW_INT, 1}}, [this] { return vehicle.now; }};
+    const std::shared_ptr<gcs::VehicleSession> session_owner = gcs::make_vehicle_session(vehicle, {{MAVLINK_MSG_ID_GPS_RAW_INT, 1}}, [this] { return vehicle.now; });
+    gcs::VehicleSession& session = *session_owner;
 
     // COMMAND_LONGs that ask for a message stream
     std::size_t stream_requests() const {
-        std::size_t n = 0;
-        for (const auto& c : vehicle.commands) {
-            n += c.command == MAV_CMD_SET_MESSAGE_INTERVAL ? 1 : 0;
+        std::size_t count = 0;
+        for (const auto& command : vehicle.commands) {
+            count += command.command == MAV_CMD_SET_MESSAGE_INTERVAL ? 1 : 0;
         }
-        return n;
+        return count;
     }
 };
 

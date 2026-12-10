@@ -3,6 +3,7 @@
 #include "gcs/console.hpp"
 #include "gcs/vehicle_session.hpp"
 
+#include <memory>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -17,33 +18,20 @@ class GroundStation {
 public:
     using Clock = VehicleSession::Clock;
 
-    // The telemetry the status line shows.
-    static std::vector<StreamRequest> streams();
-
-    GroundStation(VehicleSession& session, std::string address, VehicleFactoryGenerator& vehicles,
-                  Console::Log log,
-                  VehicleSession::Now now = Clock::now);
+    virtual ~GroundStation() = default;
 
     // One pass of the event loop. False if the connection couldn't be opened: wait before retrying.
-    bool step(int poll_ms = 50);
+    virtual bool step(int poll_ms = 50) = 0;
 
-    void execute(const std::string& line) { console_.execute(line); }
-    bool quit_requested() const { return console_.quit_requested(); }
-
-private:
-    void report_vehicle();
-
-    VehicleSession& session_;
-    std::string address_;
-    Console::Log log_;
-    VehicleSession::Now now_;
-    Console console_;
-    Clock::time_point connected_at_;
-    Clock::time_point next_status_;
-    bool warned_silent_ = false;
-    std::string last_text_;
-    std::optional<int> last_mission_current_;
-    std::optional<int> last_mission_reached_;
+    virtual void execute(const std::string& line) = 0;
+    virtual bool quit_requested() const = 0;
 };
+
+// The telemetry the status line shows.
+std::vector<StreamRequest> ground_station_streams();
+
+std::shared_ptr<GroundStation> make_ground_station(
+    VehicleSession& session, std::string address, VehicleRegistry& vehicles, Console::Log log,
+    VehicleSession::Now now = GroundStation::Clock::now);
 
 }  // namespace gcs

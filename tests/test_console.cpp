@@ -1,6 +1,7 @@
 #include "gcs/console.hpp"
 #include "test_support.hpp"
 
+#include <memory>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -17,11 +18,11 @@ namespace mode = gcs::copter_mode;
 namespace {
 
 constexpr std::uint8_t kGcs = 255;
-constexpr std::uint8_t kGcsComp = MAV_COMP_ID_MISSIONPLANNER;
+constexpr std::uint8_t kGcsComponent = MAV_COMP_ID_MISSIONPLANNER;
 constexpr std::uint8_t kVehicle = 1;
 constexpr std::uint8_t kAutopilot = MAV_COMP_ID_AUTOPILOT1;
-constexpr mavlink_channel_t kGcsChan = MAVLINK_COMM_0;
-constexpr mavlink_channel_t kVehicleChan = MAVLINK_COMM_1;
+constexpr mavlink_channel_t kGcsChannel = MAVLINK_COMM_0;
+constexpr mavlink_channel_t kVehicleChannel = MAVLINK_COMM_1;
 
 // The console wired to the real Telemetry, CommandClient and MissionClient, with everything
 // they send captured. The test plays the vehicle by feeding messages to all three, as main's
@@ -30,127 +31,132 @@ class ConsoleTest : public ::testing::Test {
 protected:
     Clock::time_point now = Clock::now();
     std::vector<mavlink_command_long_t> commands;  // COMMAND_LONGs sent
-    std::vector<mavlink_message_t> mission_msgs;   // mission protocol messages sent
+    std::vector<mavlink_message_t> mission_messages;   // mission protocol messages sent
     std::vector<std::string> lines;                // console output
     std::uint8_t vehicle_type = MAV_TYPE_QUADROTOR;  // HEARTBEAT.type of the played vehicle
 
-    gcs::Telemetry telemetry;
-    gcs::CommandClient command_client{[this](const mavlink_command_long_t& c) {
-        commands.push_back(c);
+    const std::shared_ptr<gcs::Telemetry> telemetry_owner = gcs::make_telemetry();
+    gcs::Telemetry& telemetry = *telemetry_owner;
+    const std::shared_ptr<gcs::CommandClient> command_client_owner = gcs::make_command_client([this](const mavlink_command_long_t& command) {
+        commands.push_back(command);
         return true;
-    }};
-    gcs::MissionClient mission_client{kGcs, kGcsComp, kGcsChan, [this](const mavlink_message_t& m) {
-                                          mission_msgs.push_back(m);
+    });
+    gcs::CommandClient& command_client = *command_client_owner;
+    const std::shared_ptr<gcs::MissionClient> mission_client_owner = gcs::make_mission_client(kGcs, kGcsComponent, kGcsChannel, [this](const mavlink_message_t& message) {
+                                          mission_messages.push_back(message);
                                           return true;
-                                      }};
-    gcs::VehicleFactoryGenerator vehicles;
-    gcs::Console console{telemetry, command_client, mission_client, vehicles,
+                                      });
+    gcs::MissionClient& mission_client = *mission_client_owner;
+    const std::shared_ptr<gcs::VehicleRegistry> vehicles_owner = gcs::make_vehicle_registry();
+    gcs::VehicleRegistry& vehicles = *vehicles_owner;
+    const std::shared_ptr<gcs::Console> console_owner = gcs::make_console(telemetry, command_client, mission_client, vehicles,
                          [this](const std::string& line) { lines.push_back(line); },
-                         [this] { return now; }};
+                         [this] { return now; });
+    gcs::Console& console = *console_owner;
 
     void run(const std::string& line) { console.execute(line); }
 
     bool logged(const std::string& text) const {
         return std::any_of(lines.begin(), lines.end(),
-                           [&](const std::string& l) { return l.find(text) != std::string::npos; });
+                           [&](const std::string& line) { return line.find(text) != std::string::npos; });
     }
 
-    static std::uint32_t mode_of(const mavlink_command_long_t& c) {
-        return static_cast<std::uint32_t>(c.param2);  // DO_SET_MODE: param2 = custom mode
+    static std::uint32_t mode_of(const mavlink_command_long_t& command) {
+        return static_cast<std::uint32_t>(command.param2);  // DO_SET_MODE: param2 = custom mode
     }
 
-    std::uint32_t last_mission_msgid() const { return mission_msgs.back().msgid; }
+    std::uint32_t last_mission_msgid() const { return mission_messages.back().msgid; }
 
     // --- the vehicle's side ---
 
-    void receive(const mavlink_message_t& m) {
-        telemetry.handle(m, now);
-        command_client.handle(m, now);
-        mission_client.handle(m, now);
+    void receive(const mavlink_message_t& message) {
+        telemetry.handle(message, now);
+        command_client.handle(message, now);
+        mission_client.handle(message, now);
     }
 
     void vehicle_heartbeat(bool armed, std::uint32_t custom_mode) {
-        mavlink_heartbeat_t hb{};
-        hb.type = vehicle_type;
-        hb.autopilot = MAV_AUTOPILOT_ARDUPILOTMEGA;
-        hb.base_mode = static_cast<std::uint8_t>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED |
+        mavlink_heartbeat_t heartbeat{};
+        heartbeat.type = vehicle_type;
+        heartbeat.autopilot = MAV_AUTOPILOT_ARDUPILOTMEGA;
+        heartbeat.base_mode = static_cast<std::uint8_t>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED |
                                                  (armed ? MAV_MODE_FLAG_SAFETY_ARMED : 0));
-        hb.custom_mode = custom_mode;
-        hb.system_status = MAV_STATE_ACTIVE;
-        mavlink_message_t m{};
-        mavlink_msg_heartbeat_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &hb);
-        receive(m);
+        heartbeat.custom_mode = custom_mode;
+        heartbeat.system_status = MAV_STATE_ACTIVE;
+        mavlink_message_t message{};
+        mavlink_msg_heartbeat_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &heartbeat);
+        receive(message);
     }
 
     void vehicle_gps(std::uint8_t fix_type) {
-        mavlink_gps_raw_int_t g{};
-        g.fix_type = fix_type;
-        g.satellites_visible = 10;
-        mavlink_message_t m{};
-        mavlink_msg_gps_raw_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &g);
-        receive(m);
-        mavlink_global_position_int_t p{};
-        p.lat = -353632621;  // ArduPilot SITL's default location
-        p.lon = 1491652374;
-        mavlink_msg_global_position_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &p);
-        receive(m);
+        mavlink_gps_raw_int_t gps_raw{};
+        gps_raw.fix_type = fix_type;
+        gps_raw.satellites_visible = 10;
+        mavlink_message_t message{};
+        mavlink_msg_gps_raw_int_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &gps_raw);
+        receive(message);
+        mavlink_global_position_int_t position{};
+        position.lat = -353632621;  // ArduPilot SITL's default location
+        position.lon = 1491652374;
+        mavlink_msg_global_position_int_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &position);
+        receive(message);
     }
 
     void vehicle_acks_command(std::uint16_t command, std::uint8_t result) {
-        mavlink_command_ack_t a{};
-        a.command = command;
-        a.result = result;
-        a.target_system = kGcs;
-        a.target_component = kGcsComp;
-        mavlink_message_t m{};
-        mavlink_msg_command_ack_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &a);
-        receive(m);
+        mavlink_command_ack_t acknowledgement{};
+        acknowledgement.command = command;
+        acknowledgement.result = result;
+        acknowledgement.target_system = kGcs;
+        acknowledgement.target_component = kGcsComponent;
+        mavlink_message_t message{};
+        mavlink_msg_command_ack_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &acknowledgement);
+        receive(message);
     }
 
     // Upload: requests every item the GCS announced, then accepts. Returns the items received.
     std::vector<mavlink_mission_item_int_t> vehicle_accepts_upload() {
-        mavlink_mission_count_t c{};
-        mavlink_msg_mission_count_decode(&mission_msgs.back(), &c);
+        mavlink_mission_count_t mission_count{};
+        mavlink_msg_mission_count_decode(&mission_messages.back(), &mission_count);
         std::vector<mavlink_mission_item_int_t> items;
-        for (std::uint16_t seq = 0; seq < c.count; ++seq) {
-            mavlink_mission_request_int_t r{};
-            r.target_system = kGcs;
-            r.target_component = kGcsComp;
-            r.seq = seq;
-            r.mission_type = MAV_MISSION_TYPE_MISSION;
-            mavlink_message_t m{};
-            mavlink_msg_mission_request_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &r);
-            receive(m);
+        for (std::uint16_t sequence_number = 0; sequence_number < mission_count.count; ++sequence_number) {
+            mavlink_mission_request_int_t request{};
+            request.target_system = kGcs;
+            request.target_component = kGcsComponent;
+            request.seq = sequence_number;
+            request.mission_type = MAV_MISSION_TYPE_MISSION;
+            mavlink_message_t message{};
+            mavlink_msg_mission_request_int_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &request);
+            receive(message);
             mavlink_mission_item_int_t item{};
-            mavlink_msg_mission_item_int_decode(&mission_msgs.back(), &item);
+            mavlink_msg_mission_item_int_decode(&mission_messages.back(), &item);
             items.push_back(item);
         }
-        mavlink_mission_ack_t a{};
-        a.target_system = kGcs;
-        a.target_component = kGcsComp;
-        a.type = MAV_MISSION_ACCEPTED;
-        a.mission_type = MAV_MISSION_TYPE_MISSION;
-        mavlink_message_t m{};
-        mavlink_msg_mission_ack_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &a);
-        receive(m);
+        mavlink_mission_ack_t acknowledgement{};
+        acknowledgement.target_system = kGcs;
+        acknowledgement.target_component = kGcsComponent;
+        acknowledgement.type = MAV_MISSION_ACCEPTED;
+        acknowledgement.mission_type = MAV_MISSION_TYPE_MISSION;
+        mavlink_message_t message{};
+        mavlink_msg_mission_ack_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &acknowledgement);
+        receive(message);
         return items;
     }
 
     // Download: announces these items, then sends each one as the GCS requests it in turn.
     void vehicle_sends_mission(const std::vector<mavlink_mission_item_int_t>& items) {
-        mavlink_mission_count_t c{};
-        c.target_system = kGcs;
-        c.target_component = kGcsComp;
-        c.count = static_cast<std::uint16_t>(items.size());
-        c.mission_type = MAV_MISSION_TYPE_MISSION;
-        mavlink_message_t m{};
-        mavlink_msg_mission_count_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &c);
-        receive(m);
+        mavlink_mission_count_t mission_count{};
+        mission_count.target_system = kGcs;
+        mission_count.target_component = kGcsComponent;
+        mission_count.count = static_cast<std::uint16_t>(items.size());
+        mission_count.mission_type = MAV_MISSION_TYPE_MISSION;
+        mavlink_message_t message{};
+        mavlink_msg_mission_count_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &mission_count);
+        receive(message);
         for (auto item : items) {
             item.target_system = kGcs;
-            item.target_component = kGcsComp;
-            mavlink_msg_mission_item_int_encode_chan(kVehicle, kAutopilot, kVehicleChan, &m, &item);
-            receive(m);
+            item.target_component = kGcsComponent;
+            mavlink_msg_mission_item_int_encode_chan(kVehicle, kAutopilot, kVehicleChannel, &message, &item);
+            receive(message);
         }
     }
 };
@@ -168,7 +174,7 @@ TEST_F(ConsoleTest, BlankLineDoesNothing) {
 
 TEST_F(ConsoleTest, UnknownCommandIsReported) {
     run("barrel-roll");
-    EXPECT_TRUE(logged("unknown command 'barrel-roll' (type help)"));
+    EXPECT_TRUE(logged("barrel-roll is not a copter command"));
 }
 
 TEST_F(ConsoleTest, HelpListsTheCommands) {
@@ -305,7 +311,7 @@ TEST_F(ConsoleTest, TakeoffFromTheGroundIsOneFailSafeSequence) {
 
 TEST_F(ConsoleTest, MissionCommandsNeedAVehicleLink) {
     run("mission show");
-    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(mission_messages.empty());
     EXPECT_TRUE(logged("no vehicle link"));
 }
 
@@ -319,7 +325,7 @@ TEST_F(ConsoleTest, MissionSquareNeedsA3dFix) {
     vehicle_heartbeat(false, mode::kLoiter);
     vehicle_gps(GPS_FIX_TYPE_2D_FIX);
     run("mission square");
-    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(mission_messages.empty());
     EXPECT_TRUE(logged("no 3D GPS fix"));
 }
 
@@ -328,7 +334,7 @@ TEST_F(ConsoleTest, MissionSquareSizeAndAltitudeAreChecked) {
     vehicle_gps(GPS_FIX_TYPE_3D_FIX);
     run("mission square 3");
     run("mission square 40 200");
-    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(mission_messages.empty());
     EXPECT_TRUE(logged("side must be 5-500 m and altitude 5-100 m"));
 }
 
@@ -336,7 +342,7 @@ TEST_F(ConsoleTest, MissionSquareIsUploadedThenReadBackAndVerified) {
     vehicle_heartbeat(false, mode::kLoiter);
     vehicle_gps(GPS_FIX_TYPE_3D_FIX);
     run("mission square");
-    ASSERT_FALSE(mission_msgs.empty());
+    ASSERT_FALSE(mission_messages.empty());
     EXPECT_EQ(last_mission_msgid(), MAVLINK_MSG_ID_MISSION_COUNT);
 
     const auto stored = vehicle_accepts_upload();
@@ -363,7 +369,7 @@ TEST_F(ConsoleTest, OnlyOneMissionTransferAtATime) {
     vehicle_gps(GPS_FIX_TYPE_3D_FIX);
     run("mission show");
     run("mission square");
-    EXPECT_EQ(mission_msgs.size(), 1U);  // just the first REQUEST_LIST
+    EXPECT_EQ(mission_messages.size(), 1U);  // just the first REQUEST_LIST
     EXPECT_TRUE(logged("a mission transfer is already in progress"));
 }
 
@@ -459,6 +465,6 @@ TEST_F(ConsoleTest, SubmarineDepthIsChecked) {
     vehicle_heartbeat(false, gcs::sub_mode::kManual);
     vehicle_gps(GPS_FIX_TYPE_3D_FIX);
     run("mission square 20 60");
-    EXPECT_TRUE(mission_msgs.empty());
+    EXPECT_TRUE(mission_messages.empty());
     EXPECT_TRUE(logged("depth 1-50 m"));
 }

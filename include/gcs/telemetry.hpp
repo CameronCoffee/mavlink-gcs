@@ -2,6 +2,7 @@
 
 #include "gcs/mavlink.hpp"
 
+#include <memory>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -21,10 +22,10 @@ struct VehicleState {
     bool armed = false;
 
     // Position (GLOBAL_POSITION_INT)
-    double lat_deg = 0.0;
-    double lon_deg = 0.0;
-    float alt_msl_m = 0.0F;
-    float rel_alt_m = 0.0F;
+    double latitude_deg = 0.0;
+    double longitude_deg = 0.0;
+    float altitude_msl_m = 0.0F;
+    float relative_altitude_m = 0.0F;
 
     // Attitude (ATTITUDE)
     float roll_deg = 0.0F;
@@ -38,7 +39,7 @@ struct VehicleState {
 
     // Power (SYS_STATUS)
     std::optional<float> battery_v;
-    std::optional<int> battery_pct;
+    std::optional<int> battery_percent;
 
     // GPS (GPS_RAW_INT)
     std::uint8_t gps_fix_type = 0;
@@ -59,26 +60,21 @@ class Telemetry {
 public:
     using Clock = std::chrono::steady_clock;
 
-    explicit Telemetry(std::chrono::milliseconds link_timeout = std::chrono::seconds(3));
+    virtual ~Telemetry() = default;
 
-    void handle(const mavlink_message_t& msg, Clock::time_point now);
+    virtual void handle(const mavlink_message_t& message, Clock::time_point now) = 0;
 
-    const VehicleState& state() const { return state_; }
+    virtual const VehicleState& state() const = 0;
 
     // System id of the vehicle we locked onto (first autopilot heartbeat seen).
-    std::optional<std::uint8_t> target_system() const { return target_system_; }
+    virtual std::optional<std::uint8_t> target_system() const = 0;
 
     // True while vehicle heartbeats keep arriving within the timeout.
-    bool link_ok(Clock::time_point now) const;
-
-private:
-    void on_heartbeat(const mavlink_message_t& msg, Clock::time_point now);
-
-    std::chrono::milliseconds link_timeout_;
-    std::optional<std::uint8_t> target_system_;
-    std::optional<Clock::time_point> last_heartbeat_;
-    VehicleState state_;
+    virtual bool link_ok(Clock::time_point now) const = 0;
 };
+
+std::shared_ptr<Telemetry> make_telemetry(
+    std::chrono::milliseconds link_timeout = std::chrono::seconds(3));
 
 // Modes that plans use on both kinds of vehicle: ArduCopter and ArduSub number them the same.
 namespace ardupilot_mode {

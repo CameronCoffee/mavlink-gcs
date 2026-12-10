@@ -2,10 +2,10 @@
 
 #include "gcs/mavlink.hpp"
 
+#include <memory>
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -17,7 +17,7 @@ namespace gcs {
 // A COMMAND_LONG to send: command id, its 7 parameters, and a label for logs.
 struct Command {
     std::uint16_t id = 0;
-    std::array<float, 7> params{};
+    std::array<float, 7> parameters{};
     std::string label;
 };
 
@@ -72,50 +72,34 @@ public:
         std::chrono::milliseconds in_progress_timeout{10000};
     };
 
-    explicit CommandClient(Sender sender) : CommandClient(std::move(sender), Options{}) {}
-    CommandClient(Sender sender, Options options);
+    virtual ~CommandClient() = default;
 
     // Queues one command (a sequence of one). on_done is called once with its result.
-    void submit(std::uint8_t target_system, std::uint8_t target_component, Command command,
-                Callback on_done, Clock::time_point now);
+    virtual void submit(std::uint8_t target_system, std::uint8_t target_component, Command command,
+                        Callback on_done, Clock::time_point now) = 0;
 
     // Queues steps that depend on each other, run in order. on_done is called once per step.
     // A step that ends with any outcome other than Accepted cancels the steps after it:
     // they are reported Cancelled (attempts 0) and never sent.
-    void submit_sequence(std::uint8_t target_system, std::uint8_t target_component,
-                         std::vector<Command> steps, Callback on_done, Clock::time_point now);
+    virtual void submit_sequence(std::uint8_t target_system, std::uint8_t target_component,
+                                 std::vector<Command> steps, Callback on_done,
+                                 Clock::time_point now) = 0;
 
     // Feed every received message; COMMAND_ACKs for the in-flight command complete it.
-    void handle(const mavlink_message_t& msg, Clock::time_point now);
+    virtual void handle(const mavlink_message_t& message, Clock::time_point now) = 0;
 
     // Call regularly: resends or times out the in-flight command.
-    void tick(Clock::time_point now);
+    virtual void tick(Clock::time_point now) = 0;
 
     // Ends the in-flight command and everything queued, of every sequence, with
     // CommandOutcome::Cancelled. For an explicit "stop everything".
-    void cancel_all();
+    virtual void cancel_all() = 0;
 
-    bool busy() const { return !queue_.empty(); }
-    std::size_t pending() const { return queue_.size(); }
-
-private:
-    struct Pending {
-        std::uint8_t target_system;
-        std::uint8_t target_component;
-        Command command;
-        Callback on_done;
-        std::uint64_t sequence = 0;  // steps of one submit_sequence() share this
-        int attempts = 0;
-        Clock::time_point deadline{};
-    };
-
-    void transmit(Pending& p, Clock::time_point now);
-    void finish(CommandOutcome outcome, Clock::time_point now);
-
-    Sender sender_;
-    Options options_;
-    std::deque<Pending> queue_;  // front() is in flight
-    std::uint64_t next_sequence_ = 1;
+    virtual bool busy() const = 0;
+    virtual std::size_t pending() const = 0;
 };
+
+std::shared_ptr<CommandClient> make_command_client(CommandClient::Sender sender,
+                                                   CommandClient::Options options = {});
 
 }  // namespace gcs

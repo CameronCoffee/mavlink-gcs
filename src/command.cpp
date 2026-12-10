@@ -2,6 +2,7 @@
 
 
 #include <algorithm>
+#include <deque>
 #include <iterator>
 #include <utility>
 
@@ -48,17 +49,56 @@ std::string to_string(CommandOutcome outcome) {
     return "unknown";
 }
 
-CommandClient::CommandClient(Sender sender, Options options)
+namespace {
+
+class CommandClientImpl final : public CommandClient {
+public:
+    CommandClientImpl(Sender sender, Options options);
+
+    void submit(std::uint8_t target_system, std::uint8_t target_component, Command command,
+                Callback on_done, Clock::time_point now) override;
+    void submit_sequence(std::uint8_t target_system, std::uint8_t target_component,
+                         std::vector<Command> steps, Callback on_done,
+                         Clock::time_point now) override;
+    void handle(const mavlink_message_t& message, Clock::time_point now) override;
+    void tick(Clock::time_point now) override;
+    void cancel_all() override;
+    bool busy() const override { return !queue_.empty(); }
+    std::size_t pending() const override { return queue_.size(); }
+
+private:
+    struct Pending {
+        std::uint8_t target_system;
+        std::uint8_t target_component;
+        Command command;
+        Callback on_done;
+        std::uint64_t sequence = 0;  // steps of one submit_sequence() share this
+        int attempts = 0;
+        Clock::time_point deadline{};
+    };
+
+    void transmit(Pending& pending_command, Clock::time_point now);
+    void finish(CommandOutcome outcome, Clock::time_point now);
+
+    Sender sender_;
+    Options options_;
+    std::deque<Pending> queue_;  // front() is in flight
+    std::uint64_t next_sequence_ = 1;
+};
+
+}  // namespace
+
+CommandClientImpl::CommandClientImpl(Sender sender, Options options)
     : sender_(std::move(sender)), options_(options) {}
 
-void CommandClient::submit(std::uint8_t target_system, std::uint8_t target_component, Command command,
+void CommandClientImpl::submit(std::uint8_t target_system, std::uint8_t target_component, Command command,
                            Callback on_done, Clock::time_point now) {
     std::vector<Command> steps;
     steps.push_back(std::move(command));
     submit_sequence(target_system, target_component, std::move(steps), std::move(on_done), now);
 }
 
-void CommandClient::submit_sequence(std::uint8_t target_system, std::uint8_t target_component,
+void CommandClientImpl::submit_sequence(std::uint8_t target_system, std::uint8_t target_component,
                                     std::vector<Command> steps, Callback on_done, Clock::time_point now) {
     if (steps.empty()) {
         return;
@@ -73,38 +113,38 @@ void CommandClient::submit_sequence(std::uint8_t target_system, std::uint8_t tar
     }
 }
 
-void CommandClient::transmit(Pending& p, Clock::time_point now) {
-    mavlink_command_long_t c{};
-    c.target_system = p.target_system;
-    c.target_component = p.target_component;
-    c.command = p.command.id;
+void CommandClientImpl::transmit(Pending& pending_command, Clock::time_point now) {
+    mavlink_command_long_t command{};
+    command.target_system = pending_command.target_system;
+    command.target_component = pending_command.target_component;
+    command.command = pending_command.command.id;
     // confirmation: 0 on first transmission, incremented on each resend so the vehicle
     // can tell a retry from a new command
-    c.confirmation = static_cast<std::uint8_t>(p.attempts);
-    c.param1 = p.command.params[0];
-    c.param2 = p.command.params[1];
-    c.param3 = p.command.params[2];
-    c.param4 = p.command.params[3];
-    c.param5 = p.command.params[4];
-    c.param6 = p.command.params[5];
-    c.param7 = p.command.params[6];
-    ++p.attempts;
-    p.deadline = now + options_.ack_timeout;
-    sender_(c);  // a failed send is treated like a lost packet: the timeout resends it
+    command.confirmation = static_cast<std::uint8_t>(pending_command.attempts);
+    command.param1 = pending_command.command.parameters[0];
+    command.param2 = pending_command.command.parameters[1];
+    command.param3 = pending_command.command.parameters[2];
+    command.param4 = pending_command.command.parameters[3];
+    command.param5 = pending_command.command.parameters[4];
+    command.param6 = pending_command.command.parameters[5];
+    command.param7 = pending_command.command.parameters[6];
+    ++pending_command.attempts;
+    pending_command.deadline = now + options_.ack_timeout;
+    sender_(command);  // a failed send is treated like a lost packet: the timeout resends it
 }
 
-void CommandClient::handle(const mavlink_message_t& msg, Clock::time_point now) {
-    if (msg.msgid != MAVLINK_MSG_ID_COMMAND_ACK || queue_.empty()) {
+void CommandClientImpl::handle(const mavlink_message_t& message, Clock::time_point now) {
+    if (message.msgid != MAVLINK_MSG_ID_COMMAND_ACK || queue_.empty()) {
         return;
     }
-    const Pending& p = queue_.front();
-    mavlink_command_ack_t ack{};
-    mavlink_msg_command_ack_decode(&msg, &ack);
-    if (msg.sysid != p.target_system || ack.command != p.command.id) {
+    const Pending& pending_command = queue_.front();
+    mavlink_command_ack_t acknowledgement{};
+    mavlink_msg_command_ack_decode(&message, &acknowledgement);
+    if (message.sysid != pending_command.target_system || acknowledgement.command != pending_command.command.id) {
         return;  // an ACK for something else
     }
 
-    switch (ack.result) {
+    switch (acknowledgement.result) {
     case MAV_RESULT_IN_PROGRESS:
         queue_.front().deadline = now + options_.in_progress_timeout;
         return;
@@ -117,7 +157,7 @@ void CommandClient::handle(const mavlink_message_t& msg, Clock::time_point now) 
     }
 }
 
-void CommandClient::tick(Clock::time_point now) {
+void CommandClientImpl::tick(Clock::time_point now) {
     if (queue_.empty() || now < queue_.front().deadline) {
         return;
     }
@@ -128,7 +168,7 @@ void CommandClient::tick(Clock::time_point now) {
     }
 }
 
-void CommandClient::finish(CommandOutcome outcome, Clock::time_point now) {
+void CommandClientImpl::finish(CommandOutcome outcome, Clock::time_point now) {
     Pending done = std::move(queue_.front());
     queue_.pop_front();
 
@@ -136,8 +176,8 @@ void CommandClient::finish(CommandOutcome outcome, Clock::time_point now) {
     // removed from the queue before anything else happens, so they can never be transmitted.
     std::vector<Pending> cancelled;
     if (outcome != CommandOutcome::Accepted) {
-        const auto rest = std::stable_partition(queue_.begin(), queue_.end(), [&](const Pending& p) {
-            return p.sequence != done.sequence;
+        const auto rest = std::stable_partition(queue_.begin(), queue_.end(), [&](const Pending& pending_command) {
+            return pending_command.sequence != done.sequence;
         });
         std::move(rest, queue_.end(), std::back_inserter(cancelled));
         queue_.erase(rest, queue_.end());
@@ -147,9 +187,9 @@ void CommandClient::finish(CommandOutcome outcome, Clock::time_point now) {
     if (done.on_done) {
         done.on_done({std::move(done.command), outcome, done.attempts});
     }
-    for (auto& p : cancelled) {
-        if (p.on_done) {
-            p.on_done({std::move(p.command), CommandOutcome::Cancelled, p.attempts});
+    for (auto& pending_command : cancelled) {
+        if (pending_command.on_done) {
+            pending_command.on_done({std::move(pending_command.command), CommandOutcome::Cancelled, pending_command.attempts});
         }
     }
     if (!queue_.empty() && queue_.front().attempts == 0) {
@@ -157,14 +197,19 @@ void CommandClient::finish(CommandOutcome outcome, Clock::time_point now) {
     }
 }
 
-void CommandClient::cancel_all() {
+void CommandClientImpl::cancel_all() {
     std::deque<Pending> cancelled;
     cancelled.swap(queue_);
-    for (auto& p : cancelled) {
-        if (p.on_done) {
-            p.on_done({std::move(p.command), CommandOutcome::Cancelled, p.attempts});
+    for (auto& pending_command : cancelled) {
+        if (pending_command.on_done) {
+            pending_command.on_done({std::move(pending_command.command), CommandOutcome::Cancelled, pending_command.attempts});
         }
     }
+}
+
+std::shared_ptr<CommandClient> make_command_client(CommandClient::Sender sender,
+                                                   CommandClient::Options options) {
+    return std::make_shared<CommandClientImpl>(std::move(sender), options);
 }
 
 }  // namespace gcs

@@ -12,13 +12,13 @@ namespace gcs::plan {
 
 // Arm: switch to GUIDED first if needed (ArduCopter arms in GUIDED, not in AUTO).
 // Empty if already armed.
-std::vector<Command> arm(const VehicleState& s);
+std::vector<Command> arm(const VehicleState& state);
 
 // Take off to altitude_m: GUIDED if not in it (takeoff is a GUIDED command), arm if disarmed,
 // then takeoff.
-std::vector<Command> takeoff(const VehicleState& s, float altitude_m);
+std::vector<Command> takeoff(const VehicleState& state, float altitude_m);
 
 // Fly the uploaded mission: arm (as above) if disarmed, then AUTO and MISSION_START.
-std::vector<Command> fly_mission(const VehicleState& s);
+std::vector<Command> fly_mission(const VehicleState& state);
 
 }  // namespace gcs::plan

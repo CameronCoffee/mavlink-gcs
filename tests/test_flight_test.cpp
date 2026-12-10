@@ -2,6 +2,7 @@
 
 #include "fake_vehicle.hpp"
 
+#include <memory>
 #include <gtest/gtest.h>
 
 #include <string>
@@ -14,15 +15,18 @@ namespace {
 class FlightTestTest : public ::testing::Test {
 protected:
     gcs::test::FakeVehicle vehicle;
-    gcs::VehicleSession session{vehicle, gcs::FlightTest::streams(), [this] { return vehicle.now; }};
-    gcs::VehicleFactoryGenerator vehicles;
-    gcs::FlightTest test{session, "fake", 300s, vehicles, [](const std::string&) {},
-                         [this] { return vehicle.now; }};
+    const std::shared_ptr<gcs::VehicleSession> session_owner = gcs::make_vehicle_session(vehicle, gcs::flight_test_streams(), [this] { return vehicle.now; });
+    gcs::VehicleSession& session = *session_owner;
+    const std::shared_ptr<gcs::VehicleRegistry> vehicles_owner = gcs::make_vehicle_registry();
+    gcs::VehicleRegistry& vehicles = *vehicles_owner;
+    const std::shared_ptr<gcs::FlightTest> test_owner = gcs::make_flight_test(session, "fake", 300s, vehicles, [](const std::string&) {},
+                         [this] { return vehicle.now; });
+    gcs::FlightTest& test = *test_owner;
     Result result = Result::Running;
 
     // Runs the test for a while: the vehicle reports 10 times a second.
     void run(std::chrono::milliseconds duration = 2s) {
-        for (auto t = 0ms; t < duration && result == Result::Running; t += 100ms) {
+        for (auto elapsed = 0ms; elapsed < duration && result == Result::Running; elapsed += 100ms) {
             vehicle.now += 100ms;
             vehicle.telemetry();
             result = test.step();
@@ -37,8 +41,8 @@ protected:
     }
 
     void reach_items(std::uint16_t first, std::uint16_t last) {
-        for (auto seq = first; seq <= last; ++seq) {
-            vehicle.reached(seq);
+        for (auto sequence_number = first; sequence_number <= last; ++sequence_number) {
+            vehicle.reached(sequence_number);
             run(200ms);
         }
     }
@@ -48,9 +52,9 @@ protected:
 
 TEST_F(FlightTestTest, CopterPassesWhenItFliesEveryItemAndDisarms) {
     start();
-    vehicle.rel_alt_m = 15.0F;
+    vehicle.relative_altitude_m = 15.0F;
     reach_items(1, 6);
-    vehicle.rel_alt_m = 0.0F;
+    vehicle.relative_altitude_m = 0.0F;
     vehicle.armed = false;
     run();
     EXPECT_EQ(result, Result::Passed);
@@ -75,7 +79,7 @@ TEST_F(FlightTestTest, FailsIfTheVehicleDisarmsBeforeReachingEveryItem) {
 
 TEST_F(FlightTestTest, FailsIfACopterNeverReachedMissionAltitude) {
     start();
-    vehicle.rel_alt_m = 5.0F;
+    vehicle.relative_altitude_m = 5.0F;
     reach_items(1, 6);
     vehicle.armed = false;
     run();
@@ -102,9 +106,9 @@ TEST_F(FlightTestTest, FailsAfterTheTimeout) {
 TEST_F(FlightTestTest, SubmarineIsDisarmedOnceItHasSurfacedAndThenPasses) {
     make_submarine();
     start();
-    vehicle.rel_alt_m = -5.0F;
+    vehicle.relative_altitude_m = -5.0F;
     reach_items(1, 4);
-    vehicle.rel_alt_m = 0.0F;
+    vehicle.relative_altitude_m = 0.0F;
     reach_items(5, 5);
     run();
     EXPECT_FALSE(vehicle.armed);
@@ -115,7 +119,7 @@ TEST_F(FlightTestTest, SubmarineIsDisarmedOnceItHasSurfacedAndThenPasses) {
 TEST_F(FlightTestTest, SubmarineIsNotDisarmedWhileStillSubmerged) {
     make_submarine();
     start();
-    vehicle.rel_alt_m = -5.0F;
+    vehicle.relative_altitude_m = -5.0F;
     reach_items(1, 5);
     run();
     EXPECT_TRUE(vehicle.armed);
@@ -125,9 +129,9 @@ TEST_F(FlightTestTest, SubmarineIsNotDisarmedWhileStillSubmerged) {
 TEST_F(FlightTestTest, FailsIfASubmarineNeverReachedDepth) {
     make_submarine();
     start();
-    vehicle.rel_alt_m = -2.0F;
+    vehicle.relative_altitude_m = -2.0F;
     reach_items(1, 4);
-    vehicle.rel_alt_m = 0.0F;
+    vehicle.relative_altitude_m = 0.0F;
     reach_items(5, 5);
     run();
     EXPECT_EQ(result, Result::Failed);

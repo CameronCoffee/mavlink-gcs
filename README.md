@@ -32,7 +32,7 @@ ArduSub, with an end-to-end dive test ([step 6](#step-6-underwater-vehicle-ardus
 - **Fail-safe behaviour:** link-loss detection, command sequences that stop at the first failure
   (no arming after a failed mode change), and timeouts reported as "not confirmed" rather than
   "not done", because a delayed command can still be executed
-- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 126 GoogleTest /
+- **Testable design:** protocol logic has no I/O and takes time as a parameter, so 127 GoogleTest /
   gMock tests check timing to the millisecond without sleeping
 - **CI:** every push builds, runs the unit tests, then starts ArduPilot SITL in Docker and flies a
   full mission headless, then does the same underwater with ArduSub, failing the build if any step
@@ -55,7 +55,7 @@ docker compose run --rm dev /build/flight_test sitl 5760   # the CI flight test
 ## Architecture
 
 ```
- main.cpp (socket, keyboard, terminal)     tools/flight_test.cpp (CI: socket, terminal)
+ main.cpp (socket, keyboard, terminal)     e2e/flight_test_main.cpp (CI: socket, terminal)
         │                                         │
         GroundStation  reports events, status     FlightTest  upload, arm, run, judge
         │   └── Console  typed commands           │
@@ -76,16 +76,18 @@ messages through a function it is given, and each call is told the current time.
 these to TCP and the system clock; the unit tests wire them to a list of captured messages and a fake
 clock, so timeouts and resends are checked to the millisecond without waiting.
 **No state:** `plan::` is plain functions whose result depends only on their arguments.
-**One place knows the vehicle type:** `Console` and `FlightTest` ask a `VehicleFactoryGenerator`, created in `main()`,
-for a factory, which makes and caches the `Vehicle`, and never test the type themselves.
+**Hidden implementations:** a header holds only an abstract interface and a `make_...` function. The
+concrete class and its data are in the `.cpp` file, so other code cannot depend on them.
+**One place knows the vehicle type:** `Console` and `FlightTest` get a `Vehicle` from a
+`VehicleRegistry`, created in `main()`, and never test the type themselves.
 
 | Path | Contents |
 |------|----------|
 | `include/gcs/`, `src/` | the library: transport, link, telemetry, commands, missions, session, ground station, flight test |
 | `src/main.cpp` | interactive console: socket, keyboard thread and output (logic is in `src/ground_station.cpp` and `src/console.cpp`) |
-| `tools/flight_test.cpp` | headless end-to-end test against a live vehicle |
+| `e2e/flight_test_main.cpp` | headless end-to-end test against a live vehicle |
 | `tests/` | GoogleTest / gMock unit tests |
-| `sim/` | ArduPilot SITL Dockerfile and a pymavlink smoke test |
+| `sim/` | ArduPilot SITL Dockerfiles (`copter.Dockerfile`, `sub.Dockerfile`) and a pymavlink smoke test |
 | `.github/workflows/ci.yml` | build, unit tests, SITL flight |
 
 The sections below record how it was built, step by step, with what was verified at each stage.
@@ -291,7 +293,7 @@ registers each test with CTest individually.
 docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /build --output-on-failure"
 ```
 
-126 tests, all passing:
+127 tests, all passing:
 
 | Suite | Tests | Style |
 |-------|-------|-------|
@@ -308,7 +310,7 @@ docker compose run --rm dev bash -c "cmake --build /build && ctest --test-dir /b
 | `VehicleSessionTest` | 5 | `FakeVehicle` behind the connection interface: heartbeat timing, telemetry requests, reconnection |
 | `GroundStationTest` | 6 | link up/down, the silent-vehicle warning, new messages logged once, the status line |
 | `FlightTestTest` | 9 | the pass and fail rules for copter and submarine, without a simulator |
-| `Vehicle` | 8 | what differs between `Copter` and `Submarine`: height, mode lookup, refused commands, when to disarm |
+| `Vehicle` | 9 | what differs between `Copter` and `Submarine`: height, mode lookup, refused commands, when to disarm |
 
 Conventions:
 
@@ -320,7 +322,7 @@ Conventions:
 
 ## Step 5: end-to-end flight test and CI
 
-`tools/flight_test.cpp` is a headless test against a live vehicle (the logic is `FlightTest`, `src/flight_test.cpp`). It:
+`e2e/flight_test_main.cpp` is a headless test against a live vehicle (the logic is `FlightTest`, `src/flight_test.cpp`). It:
 
 1. waits for the vehicle and a 3D GPS fix
 2. uploads a 40 m square mission at 15 m, reads it back and verifies it
@@ -361,7 +363,7 @@ docker compose run --rm dev /build/flight_test sitl-sub 5760   # the CI dive tes
 What changes for a submarine, chosen from the `HEARTBEAT` vehicle type:
 
 - **One interface:** what differs is in `Vehicle` (`include/gcs/vehicle.hpp`), implemented by
-  `Copter` and `Submarine`; another kind of vehicle is a new class and its factory in `VehicleFactoryGenerator`.
+  `Copter` and `Submarine`; another kind of vehicle is a new class and an entry in `VehicleRegistry`.
 - **Mode names:** ArduSub has its own list, and the same number can mean something else
   (9 is `LAND` on a copter, `SURFACE` on a sub)
 - **Fail-safe:** `takeoff`, `land` and `rtl` are refused by the ground station rather than sent
